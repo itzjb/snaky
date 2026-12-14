@@ -1,0 +1,167 @@
+"""snaky MCP 서버: 찾기·읽기만 담당하는 도구 5개."""
+
+from __future__ import annotations
+
+import difflib
+from datetime import UTC, datetime
+from typing import Any, cast
+
+from mcp.server.fastmcp import FastMCP
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from snaky.config import Settings
+from snaky.core.items import get_items, neighbors
+from snaky.core.llm import LLM
+from snaky.core.tables import wiki_changes
+from snaky.core.types import SourceItem
+from snaky.search.searcher import Scope, Searcher
+from snaky.wiki.repo import WikiRepo
+
+INSTRUCTIONS = """권장 사용 순서
+1. `index` 또는 `search`로 찾기
+2. `read_page`로 읽기
+3. 필요하면 `get_source`로 원문 확인
+4. 답변에 각주 URL 인용"""
+
+SCOPES: frozenset[str] = frozenset({"wiki", "sources", "all"})
+
+
+def _normalize_path(path: str) -> str:
+    """페이지 경로에서 앞뒤 `/` 와 끝 `.md` 를 떼어낸다."""
+    return path.strip().strip("/").removesuffix(".md")
+
+
+def _parse_item_id(raw: str) -> int | None:
+    """`s123`·`123` 을 정수 id 로 바꾼다. 잘못된 표기는 None."""
+    text = raw.strip().removeprefix("s")
+    try:
+        value = int(text)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def _source_dict(item: SourceItem) -> dict[str, Any]:
+    """도구 응답에 쓰는 원본 항목 표현."""
+    return {
+        "id": f"s{item.id}",
+        "source": item.source,
+        "kind": item.kind.value,
+        "title": item.title,
+        "author": item.author,
+        "created_at": item.created_at.isoformat(),
+        "url": item.url,
+        "content": item.content,
+        "deleted": item.deleted,
+    }
+
+
+def _parse_since(since: str) -> datetime:
+    """`YYYY-MM-DD` 또는 ISO 시각을 UTC 기준 datetime 으로 바꾼다."""
+    parsed = datetime.fromisoformat(since)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def build_server(settings: Settings, engine: AsyncEngine, llm: LLM) -> FastMCP:
+    """설정·DB·LLM 으로 MCP 서버와 도구 5개를 만든다."""
+    space = settings.mcp.space
+    repo = WikiRepo(settings.wiki_root / space)
+    searcher = Searcher(engine, llm)
+
+    server = FastMCP("snaky", instructions=INSTRUCTIONS)
+
+    @server.tool()
+    async def search(query: str, scope: str = "all", limit: int = 10) -> list[dict[str, Any]]:
+        """위키 페이지와 원본 항목을 키워드·의미로 검색한다."""
+        if scope not in SCOPES:
+            raise ValueError(f"잘못된 scope: {scope} (wiki, sources, all 중 하나)")
+        hits = await searcher.search(space, query, cast(Scope, scope), limit)
+        return [hit.model_dump(mode="json", exclude={"score"}) for hit in hits]
+
+    @server.tool()
+    async def read_page(path: str) -> str:
+        """위키 페이지 전체 마크다운을 읽는다. 각주 URL 이 포함된다."""
+        normalized = _normalize_path(path)
+        text = repo.read(normalized)
+        if text is not None:
+            return text
+        close = difflib.get_close_matches(normalized, repo.list_pages(), n=3, cutoff=0)
+        lines = [f"페이지 없음: {normalized}"]
+        if close:
+            lines.append("가까운 경로: " + ", ".join(close))
+        return "\n".join(lines)
+
+    @server.tool()
+    async def get_source(id: str, context: int = 0) -> dict[str, Any]:
+        """원본 항목의 내용·작성자·시각·URL 과 앞뒤 메시지를 읽는다."""
+        item_id = _parse_item_id(id)
+        if item_id is None:
+            return {"error": f"잘못된 원본 id: {id}"}
+        async with engine.connect() as conn:
+            items = await get_items(conn, [item_id])
+            if not items:
+                return {"error": f"원본 없음: {id}"}
+            item = items[0]
+            result = _source_dict(item)
+            before: list[dict[str, Any]] = []
+            after: list[dict[str, Any]] = []
+            if context > 0:
+                around = await neighbors(conn, item, context, context)
+                key = (item.created_at, item.id)
+                before = [
+                    _source_dict(entry) for entry in around if (entry.created_at, entry.id) < key
+                ]
+                after = [
+                    _source_dict(entry) for entry in around if (entry.created_at, entry.id) > key
+                ]
+        result["before"] = before
+        result["after"] = after
+        return result
+
+    @server.tool()
+    async def recent_changes(since: str, limit: int = 20) -> list[dict[str, Any]]:
+        """지정한 시각 이후 성공한 위키 변경 기록을 최신순으로 읽는다."""
+        try:
+            start = _parse_since(since)
+        except ValueError as exc:
+            raise ValueError(f"잘못된 since 형식: {since}") from exc
+        async with engine.connect() as conn:
+            rows = (
+                await conn.execute(
+                    select(wiki_changes)
+                    .where(
+                        wiki_changes.c.space == space,
+                        wiki_changes.c.ok.is_(True),
+                        wiki_changes.c.at >= start,
+                    )
+                    .order_by(wiki_changes.c.at.desc(), wiki_changes.c.id.desc())
+                    .limit(limit)
+                )
+            ).mappings()
+            return [
+                {
+                    "at": row["at"].isoformat(),
+                    "kind": row["kind"],
+                    "pages": list(row["pages"]),
+                    "reason": row["reason"],
+                    "source_ids": [f"s{source_id}" for source_id in row["source_ids"]],
+                    "commit": row["commit"],
+                }
+                for row in rows
+            ]
+
+    @server.tool()
+    async def index() -> str:
+        """위키 전체 지도인 index.md 내용을 읽는다."""
+        text = repo.read("index")
+        if text is None:
+            return "index.md 가 아직 없음"
+        return text
+
+    return server
+
+
+__all__: list[str] = ["build_server"]
