@@ -1,4 +1,9 @@
+import asyncio
+
 import typer
+
+from snaky.config import load_settings
+from snaky.core.doctor import run_doctor
 
 app = typer.Typer(help="snaky — 팀 지식 위키와 Discord 봇")
 
@@ -10,7 +15,19 @@ def _not_implemented(name: str) -> None:
 @app.command()
 def doctor() -> None:
     """설정·DB·LLM 연결 상태를 점검한다."""
-    _not_implemented("doctor")
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    checks = asyncio.run(run_doctor(settings))
+    name_width = max(len(check.name) for check in checks)
+    for check in checks:
+        status = "OK  " if check.ok else "FAIL"
+        typer.echo(f"{status}  {check.name:<{name_width}}  {check.detail}")
+    if not all(check.ok for check in checks):
+        raise typer.Exit(1)
 
 
 @app.command()
