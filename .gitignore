@@ -1,2 +1,6 @@
 docs/
 CLAUDE.md
+.worktrees/
+.env
+.venv/
+__pycache__/
