@@ -252,6 +252,20 @@ async def _commit_and_index(
         await indexer.index_item(item)
 
 
+def _scope_cursor(progress: _Progress, lane: Lane, now: datetime) -> datetime | None:
+    """scope 커서로 쓸 시각을 고른다.
+
+    본 항목이 있으면 그중 가장 큰 시각. 없더라도 기존 커서가 없던(backfill)
+    scope라면 `now`를 기록해 다음 동기화부터 live로 넘긴다. 커서가 있던
+    scope는 그대로 둔다.
+    """
+    if progress.max_time is not None:
+        return progress.max_time
+    if lane == "backfill":
+        return now
+    return None
+
+
 async def sync_repo(
     conn: AsyncConnection,
     client: GitHubClient,
@@ -267,28 +281,36 @@ async def sync_repo(
     scope = f"{repo}:pulls"
     lane, since = await _lane_and_since(conn, space, scope)
     progress = await _sync_pulls(conn, client, space, repo, lane, since)
-    await _commit_and_index(conn, indexer, space, scope, progress, progress.max_time)
+    await _commit_and_index(
+        conn, indexer, space, scope, progress, _scope_cursor(progress, lane, now)
+    )
     new_items += progress.new_items
     episode_ids |= progress.episode_ids
 
     scope = f"{repo}:issues"
     lane, since = await _lane_and_since(conn, space, scope)
     progress = await _sync_issues(conn, client, space, repo, lane, since)
-    await _commit_and_index(conn, indexer, space, scope, progress, progress.max_time)
+    await _commit_and_index(
+        conn, indexer, space, scope, progress, _scope_cursor(progress, lane, now)
+    )
     new_items += progress.new_items
     episode_ids |= progress.episode_ids
 
     scope = f"{repo}:discussions"
     lane, since = await _lane_and_since(conn, space, scope)
     progress = await _sync_discussions(conn, client, space, repo, lane, since)
-    await _commit_and_index(conn, indexer, space, scope, progress, progress.max_time)
+    await _commit_and_index(
+        conn, indexer, space, scope, progress, _scope_cursor(progress, lane, now)
+    )
     new_items += progress.new_items
     episode_ids |= progress.episode_ids
 
     scope = f"{repo}:commits"
     lane, since = await _lane_and_since(conn, space, scope)
     progress = await _sync_commits(conn, client, space, repo, lane, since)
-    await _commit_and_index(conn, indexer, space, scope, progress, progress.max_time)
+    await _commit_and_index(
+        conn, indexer, space, scope, progress, _scope_cursor(progress, lane, now)
+    )
     new_items += progress.new_items
     episode_ids |= progress.episode_ids
 

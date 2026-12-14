@@ -203,6 +203,35 @@ async def test_second_sync_without_changes_creates_nothing(db: Any) -> None:
     assert all(row["lane"] == "backfill" for row in jobs_rows)
 
 
+async def test_empty_scope_switches_to_live(db: Any) -> None:
+    fake = FakeGitHub()  # 첫 동기화에는 모든 scope가 비어 있다
+
+    await run_sync(db, fake)
+
+    cursor = (
+        await db.execute(
+            select(cursors.c.value).where(cursors.c.scope == f"{REPO}:discussions")
+        )
+    ).scalar_one_or_none()
+    assert cursor == NOW.isoformat()
+
+    node = fixture("discussions.json")["data"]["repository"]["discussions"]["nodes"][0]
+    node["updatedAt"] = "2026-12-14T13:00:00Z"
+    fake.discussions = [node]
+
+    await run_sync(db, fake, now=datetime(2026, 12, 14, 14, 0, tzinfo=UTC))
+
+    rows = await episode_rows(db)
+    episode = next(row for row in rows if row["key"] == f"github:disc:{REPO}#5")
+    assert episode["lane"] == "live"
+    jobs_rows = await job_rows(db)
+    assert len(jobs_rows) == 1
+    assert jobs_rows[0]["lane"] == "live"
+
+    assert fake.discussion_sinces[0] is None
+    assert fake.discussion_sinces[1] is not None
+
+
 async def test_merged_pr_episode_is_final_at_merge_time(db: Any) -> None:
     fake = pr_only_fake()
 
