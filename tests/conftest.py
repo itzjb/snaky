@@ -14,6 +14,8 @@ from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
+from snaky.core.llm import FakeLLM
+
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
 
@@ -64,11 +66,16 @@ async def db(migrated_schema: str) -> AsyncIterator[AsyncConnection]:
         async with engine.connect() as conn:
             await conn.execute(
                 text(
-                    "TRUNCATE items, chunks, cursors, episodes, jobs, wiki_changes "
-                    "RESTART IDENTITY"
+                    "TRUNCATE items, chunks, cursors, episodes, jobs, wiki_changes RESTART IDENTITY"
                 )
             )
             await conn.commit()
             yield conn
     finally:
         await engine.dispose()
+
+
+@pytest.fixture
+def fake_llm() -> FakeLLM:
+    """네트워크 없이 쓰는 LLM 대역. 응답이 필요한 테스트는 직접 FakeLLM을 만든다."""
+    return FakeLLM(replies=lambda system, user: "{}")
