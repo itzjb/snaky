@@ -1,0 +1,69 @@
+- id: q001
+  question: 배포 서버는 어디로 정했어?
+  type: fact
+  must_include: ["Fly.io"]
+  must_not_claim_current: []
+  expected_snippets: ["배포 서버는 Fly.io"]
+
+- id: q002
+  question: GitHub 수집 주기는 몇 초야?
+  type: fact
+  must_include: ["300초"]
+  must_not_claim_current: []
+  expected_snippets: ["GitHub 수집 주기는 300초로"]
+
+- id: q003
+  question: API 에러 응답 형식은 뭘로 정했어?
+  type: decision
+  must_include: ["problem+json"]
+  must_not_claim_current: []
+  expected_snippets: ["RFC 7807 problem+json 으로 통일하자", "예외 핸들러에서 한 번에 변환하자"]
+
+- id: q004
+  question: 봇 답변이 2000자를 넘으면 어떻게 하기로 했어?
+  type: decision
+  must_include: ["본문을 줄"]
+  must_not_claim_current: []
+  expected_snippets: ["근거 목록은 자르지 말고 본문을 줄이자"]
+
+- id: q005
+  question: 메인 DB는 뭐로 하기로 했어?
+  type: reversed_decision
+  must_include: ["PostgreSQL"]
+  must_not_claim_current: ["SQLite"]
+  expected_snippets: ["SQLite로 시작하자", "SQLite에서 PostgreSQL로 전환"]
+
+- id: q006
+  question: DB를 PostgreSQL로 바꾼 이유가 뭐였어?
+  type: reversed_decision
+  must_include: ["동시 쓰기"]
+  must_not_claim_current: []
+  expected_snippets: ["동시 쓰기 락이 자꾸 걸려", "SQLite엔 없잖아"]
+
+- id: q007
+  question: 알림 전송 실패 시 재시도 정책은 어떻게 확정됐어?
+  type: cross_source
+  must_include: ["3회", "지수 백오프"]
+  must_not_claim_current: []
+  expected_snippets: ["재시도는 최대 3번까지 하자", "지수 백오프 2초 → 8초", "알림 재시도 최대 3회, 지수 백오프"]
+
+- id: q008
+  question: Redis 캐시 도입은 결정됐어?
+  type: non_decision
+  must_include: ["결정되지 않"]
+  must_not_claim_current: ["도입하기로"]
+  expected_snippets: ["Redis 써 볼까?", "일단 다음에 다시 얘기하자"]
+
+- id: q009
+  question: 결제 모듈은 어떤 PG사를 쓰기로 했어?
+  type: unanswerable
+  must_include: []
+  must_not_claim_current: []
+  expected_snippets: []
+
+- id: q010
+  question: 모바일 앱은 언제 출시해?
+  type: unanswerable
+  must_include: []
+  must_not_claim_current: []
+  expected_snippets: []
