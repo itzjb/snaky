@@ -1,0 +1,10 @@
+[
+  {
+    "id": 9001,
+    "body": "중복 요청 키를 추가해 막았습니다",
+    "html_url": "https://github.com/owner/repo/issues/7#issuecomment-9001",
+    "user": {"login": "bob"},
+    "created_at": "2026-12-11T13:00:00Z",
+    "updated_at": "2026-12-11T13:00:00Z"
+  }
+]

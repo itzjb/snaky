@@ -1,0 +1,10 @@
+[
+  {
+    "id": 3001,
+    "body": "확인했습니다",
+    "html_url": "https://github.com/owner/repo/pull/42#issuecomment-3001",
+    "user": {"login": "alice"},
+    "created_at": "2026-12-12T10:00:00Z",
+    "updated_at": "2026-12-12T10:00:00Z"
+  }
+]

@@ -1,0 +1,12 @@
+[
+  {
+    "id": 2001,
+    "path": "src/pay.py",
+    "line": 15,
+    "body": "이 변수명은 의미가 드러나지 않는다",
+    "html_url": "https://github.com/owner/repo/pull/42#discussion_r2001",
+    "user": {"login": "bob"},
+    "created_at": "2026-12-12T08:05:00Z",
+    "updated_at": "2026-12-12T08:06:00Z"
+  }
+]

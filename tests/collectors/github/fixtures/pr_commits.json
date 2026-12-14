@@ -1,0 +1,16 @@
+[
+  {
+    "sha": "abc123",
+    "html_url": "https://github.com/owner/repo/commit/abc123",
+    "author": {"login": "alice"},
+    "commit": {
+      "message": "결제 취소 API 추가\n\n취소 사유를 남긴다.",
+      "author": {"name": "Alice", "date": "2026-12-11T09:10:00Z"},
+      "committer": {"name": "Alice", "date": "2026-12-11T09:11:00Z"}
+    },
+    "files": [
+      {"filename": "src/pay.py"},
+      {"filename": "tests/test_pay.py"}
+    ]
+  }
+]
