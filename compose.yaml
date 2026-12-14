@@ -1,0 +1,89 @@
+name: snaky
+
+x-app: &app
+  build:
+    context: .
+  image: snaky:local
+  working_dir: /app
+  init: true
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    SNAKY_CONFIG: /app/snaky.yaml
+    SNAKY_DATABASE_URL: postgresql+psycopg://snaky:snaky@postgres:5432/snaky
+  volumes:
+    - wiki:/srv/snaky/wiki
+    - ./snaky.yaml:/app/snaky.yaml:ro
+  extra_hosts:
+    - host.docker.internal:host-gateway
+  depends_on:
+    postgres:
+      condition: service_healthy
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: snaky
+      POSTGRES_PASSWORD: snaky
+      POSTGRES_DB: snaky
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U snaky -d snaky"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  snaky-worker:
+    <<: *app
+    command: ["snaky", "worker"]
+    # 마이그레이션은 worker만 수행하고, 나머지 앱 서비스는 depends_on으로 기다린다.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - 'alembic upgrade head && exec "$@"'
+      - snaky-entrypoint
+
+  snaky-mcp:
+    <<: *app
+    command: ["snaky", "mcp"]
+    ports:
+      - "8765:8765"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      snaky-worker:
+        condition: service_started
+
+  snaky-discord:
+    <<: *app
+    command: ["snaky", "discord"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      snaky-worker:
+        condition: service_started
+
+  embeddings:
+    image: ghcr.io/huggingface/text-embeddings-inference:1.7.2
+    profiles: ["embeddings"]
+    command: ["--model-id", "${SNAKY_EMBEDDING_MODEL_ID:-}"]
+    # 기존 /v1 엔드포인트에 임베딩이 없을 때만 쓴다. 모델 id는 .env로 넘긴다.
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  wiki:

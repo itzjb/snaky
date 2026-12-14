@@ -1,0 +1,14 @@
+.git
+.worktrees
+.github
+.venv
+.pytest_cache
+.ruff_cache
+__pycache__
+*.pyc
+.env
+snaky.yaml
+wiki
+docs
+CLAUDE.md
+tests
