@@ -95,7 +95,7 @@ class Extraction(BaseModel):
 
 class PageDraft(BaseModel):
     content: str
-    summary: str
+    summary: str = ""
 
 
 class IngestResult(BaseModel):
