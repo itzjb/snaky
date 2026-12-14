@@ -5,6 +5,7 @@ description = "팀 지식 위키·Discord 봇 snaky"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
+    "discord-py>=2.4,<3",
     "httpx>=0.29.0",
     "jinja2>=3.1.6",
     "mcp>=1,<2",
@@ -40,6 +41,7 @@ packages = ["src/snaky"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+addopts = "--import-mode=importlib"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 
