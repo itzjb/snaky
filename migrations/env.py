@@ -21,7 +21,7 @@ def _connect_args() -> dict:
     schema = config.attributes.get("schema")
     if not schema:
         return {}
-    return {"server_settings": {"search_path": f'"{schema}", public'}}
+    return {"options": f"-c search_path={schema},public"}
 
 
 def do_run_migrations(connection: Connection) -> None:

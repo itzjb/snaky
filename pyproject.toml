@@ -5,8 +5,8 @@ description = "팀 지식 위키·Discord 봇 snaky"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "alembic>=1.20.1",
-    "asyncpg>=0.32.0",
     "pgvector>=0.5.1",
+    "psycopg[binary]>=3.2",
     "pydantic>=2.9",
     "pydantic-settings[yaml]>=2.6",
     "sqlalchemy[asyncio]>=2.0",

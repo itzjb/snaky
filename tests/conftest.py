@@ -15,12 +15,12 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFAULT_TEST_DATABASE_URL = "postgresql+asyncpg://postgres:snaky@localhost:5433/postgres"
+DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
 
 
 def _async_url(url: str) -> str:
     if url.startswith("postgresql://"):
-        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
     return url
 
 
@@ -58,7 +58,7 @@ async def db(migrated_schema: str) -> AsyncIterator[AsyncConnection]:
     """각 테스트마다 깨끗한 테이블을 가진 연결을 넘긴다."""
     engine = create_async_engine(
         _database_url(),
-        connect_args={"server_settings": {"search_path": f'"{migrated_schema}", public'}},
+        connect_args={"options": f"-c search_path={migrated_schema},public"},
     )
     try:
         async with engine.connect() as conn:
