@@ -1,1 +1,74 @@
 """테스트 공통 설정."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
+
+ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
+
+
+def _async_url(url: str) -> str:
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
+def _database_url() -> str:
+    return _async_url(os.environ.get("SNAKY_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL))
+
+
+@pytest.fixture(scope="session")
+def migrated_schema() -> Iterator[str]:
+    """테스트 세션마다 새 스키마를 만들어 마이그레이션을 적용한다."""
+    schema = f"snaky_test_{uuid.uuid4().hex[:12]}"
+    url = _database_url()
+
+    async def run(sql: str) -> None:
+        engine = create_async_engine(url)
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(sql))
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run(f'CREATE SCHEMA "{schema}"'))
+    config = Config(str(ROOT / "alembic.ini"))
+    config.set_main_option("sqlalchemy.url", url)
+    config.attributes["schema"] = schema
+    command.upgrade(config, "head")
+    try:
+        yield schema
+    finally:
+        asyncio.run(run(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+
+
+@pytest.fixture
+async def db(migrated_schema: str) -> AsyncIterator[AsyncConnection]:
+    """각 테스트마다 깨끗한 테이블을 가진 연결을 넘긴다."""
+    engine = create_async_engine(
+        _database_url(),
+        connect_args={"options": f"-c search_path={migrated_schema},public"},
+    )
+    try:
+        async with engine.connect() as conn:
+            await conn.execute(
+                text(
+                    "TRUNCATE items, chunks, cursors, episodes, jobs, wiki_changes "
+                    "RESTART IDENTITY"
+                )
+            )
+            await conn.commit()
+            yield conn
+    finally:
+        await engine.dispose()
