@@ -1,0 +1,13 @@
+{
+  "number": 42,
+  "title": "결제 취소 API 추가",
+  "body": "취소 사유를 기록한다.\n\nCloses #12\nfixes #34\nResolves #12",
+  "state": "closed",
+  "merged": true,
+  "merged_at": "2026-12-13T10:00:00Z",
+  "html_url": "https://github.com/owner/repo/pull/42",
+  "user": {"login": "alice"},
+  "created_at": "2026-12-11T09:00:00Z",
+  "updated_at": "2026-12-13T10:00:00Z",
+  "labels": [{"name": "backend"}, {"name": "api"}]
+}

@@ -1,0 +1,30 @@
+[
+  {
+    "number": 7,
+    "title": "취소 요청이 중복 처리됨",
+    "body": "같은 요청이 두 번 처리된다.",
+    "state": "closed",
+    "state_reason": "completed",
+    "html_url": "https://github.com/owner/repo/issues/7",
+    "user": {"login": "alice"},
+    "labels": [{"name": "bug"}, {"name": "urgent"}],
+    "closed_at": "2026-12-12T00:00:00Z",
+    "created_at": "2026-12-10T12:00:00Z",
+    "updated_at": "2026-12-12T00:00:00Z"
+  },
+  {
+    "number": 8,
+    "title": "PR은 이슈로 취급하지 않는다",
+    "body": null,
+    "state": "open",
+    "html_url": "https://github.com/owner/repo/pull/8",
+    "user": {"login": "bob"},
+    "labels": [],
+    "closed_at": null,
+    "created_at": "2026-12-11T12:00:00Z",
+    "updated_at": "2026-12-11T12:00:00Z",
+    "pull_request": {
+      "url": "https://api.github.com/repos/owner/repo/pulls/8"
+    }
+  }
+]
