@@ -62,6 +62,15 @@ class DecisionClaim(BaseModel):
     at: date
     source_ids: list[int]
 
+    @field_validator("at", mode="before")
+    @classmethod
+    def _normalize_at(cls, value: object) -> object:
+        if isinstance(value, datetime):
+            return value.date()
+        if isinstance(value, str):
+            return date.fromisoformat(value[:10])
+        return value
+
 
 class PageTarget(BaseModel):
     path: str

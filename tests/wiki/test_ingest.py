@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -15,7 +15,7 @@ from snaky.core.types import Kind, SourceItemIn
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.wiki.episodes import touch_episode
-from snaky.wiki.ingest import IngestPipeline
+from snaky.wiki.ingest import DecisionClaim, IngestPipeline
 from snaky.wiki.page import history_rows, parse_page
 from snaky.wiki.repo import WikiRepo
 
@@ -70,6 +70,34 @@ def make_pipeline(db, llm: FakeLLM, tmp_path: Path) -> IngestPipeline:
         Indexer(db.engine, llm),
         tmp_path,
     )
+
+
+def test_decision_claim_normalizes_datetime_string_to_date() -> None:
+    claim = DecisionClaim.model_validate(
+        {
+            "topic": "메인 DB",
+            "decision": "PostgreSQL 사용",
+            "status": "decided",
+            "previous": "SQLite",
+            "at": "2026-12-10 12:00",
+            "source_ids": [1],
+        }
+    )
+
+    assert claim.at == date(2026, 12, 10)
+
+
+def test_decision_claim_normalizes_datetime_to_date() -> None:
+    claim = DecisionClaim(
+        topic="메인 DB",
+        decision="PostgreSQL 사용",
+        status="decided",
+        previous="SQLite",
+        at=datetime(2026, 12, 10, 12, 0),
+        source_ids=[1],
+    )
+
+    assert claim.at == date(2026, 12, 10)
 
 
 async def test_episode_creates_decision_page_and_commit(db, tmp_path: Path) -> None:
@@ -394,3 +422,51 @@ async def test_reversed_decision_keeps_history(db, tmp_path: Path) -> None:
     assert len(rows) == 2
     current = parsed.body.split("## 현재 결정", 1)[1].split("##", 1)[0]
     assert "PostgreSQL" in current
+
+
+async def test_episode_accepts_decision_at_with_time(db, tmp_path: Path) -> None:
+    item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
+    episode_id, (item_id,) = await make_episode(db, [item], final=True)
+
+    page = (
+        "---\n"
+        "title: 메인 DB\n"
+        "type: decision\n"
+        "status: current\n"
+        "updated: 2026-12-14\n"
+        "decided: 2026-12-14\n"
+        f"sources: [s{item_id}]\n"
+        "---\n\n"
+        "# 메인 DB: PostgreSQL\n\n"
+        "## 현재 결정\n"
+        f"PostgreSQL 사용.[^s{item_id}]\n\n"
+        "## 이유\n"
+        f"동시 쓰기 문제.[^s{item_id}]\n\n"
+        "## 이력\n"
+        "| 날짜 | 결정 | 근거 |\n"
+        "|---|---|---|\n"
+        f"| 2026-12-14 | SQLite → PostgreSQL | [^s{item_id}] |\n"
+    )
+    extraction = json_reply(
+        facts=[],
+        decisions=[
+            {
+                "topic": "메인 DB",
+                "decision": "PostgreSQL 사용",
+                "status": "decided",
+                "previous": "SQLite",
+                "at": "2026-12-14 12:00",
+                "source_ids": [item_id],
+            }
+        ],
+        targets=[{"path": "decisions/main-db", "reason": "결정 반영"}],
+    )
+    llm = FakeLLM(replies=[extraction, draft_reply(page, "PostgreSQL을 쓴다")], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    assert result.commit is not None
+    assert [change.path for change in result.changes] == ["decisions/main-db"]
+    repo = WikiRepo(tmp_path / "demo")
+    assert repo.read("decisions/main-db") is not None
