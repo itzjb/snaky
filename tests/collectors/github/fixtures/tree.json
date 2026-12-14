@@ -1,0 +1,9 @@
+{
+  "sha": "tree-sha",
+  "tree": [
+    {"path": "README.md", "type": "blob", "sha": "sha-readme"},
+    {"path": "src", "type": "tree", "sha": "sha-src"},
+    {"path": "src/app.py", "type": "blob", "sha": "sha-app"}
+  ],
+  "truncated": false
+}

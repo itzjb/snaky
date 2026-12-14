@@ -1,0 +1,56 @@
+{
+  "data": {
+    "repository": {
+      "discussions": {
+        "nodes": [
+          {
+            "number": 5,
+            "title": "배포 환경의 DB 마이그레이션은 어떻게 하나요?",
+            "body": "flyway와 alembic 중 무엇을 쓰나요?",
+            "url": "https://github.com/owner/repo/discussions/5",
+            "createdAt": "2026-12-13T01:00:00Z",
+            "updatedAt": "2026-12-14T02:00:00Z",
+            "answerChosenAt": "2026-12-14T02:00:00Z",
+            "category": {"name": "Q&A"},
+            "author": {"login": "alice"},
+            "comments": {
+              "nodes": [
+                {
+                  "id": "IC_500",
+                  "body": "alembic을 씁니다",
+                  "url": "https://github.com/owner/repo/discussions/5#discussioncomment-500",
+                  "createdAt": "2026-12-13T03:00:00Z",
+                  "updatedAt": "2026-12-13T03:00:00Z",
+                  "isAnswer": false,
+                  "author": {"login": "bob"}
+                },
+                {
+                  "id": "IC_501",
+                  "body": "배포 파이프라인에서 자동으로 돌립니다",
+                  "url": "https://github.com/owner/repo/discussions/5#discussioncomment-501",
+                  "createdAt": "2026-12-13T04:00:00Z",
+                  "updatedAt": "2026-12-14T02:00:00Z",
+                  "isAnswer": true,
+                  "author": {"login": "carol"}
+                }
+              ]
+            }
+          },
+          {
+            "number": 4,
+            "title": "지난 논의",
+            "body": "이미 오래된 논의",
+            "url": "https://github.com/owner/repo/discussions/4",
+            "createdAt": "2026-12-01T01:00:00Z",
+            "updatedAt": "2026-12-10T02:00:00Z",
+            "answerChosenAt": null,
+            "category": {"name": "General"},
+            "author": {"login": "dave"},
+            "comments": {"nodes": []}
+          }
+        ],
+        "pageInfo": {"hasNextPage": false, "endCursor": null}
+      }
+    }
+  }
+}
