@@ -9,9 +9,15 @@ from time import perf_counter
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from snaky.config import Settings
+from snaky.core.db import make_engine
+from snaky.core.llm import LLMClient
 from snaky.core.tables import items
 from snaky.eval.questions import Question
 from snaky.eval.scoring import AnswerRecord, Report, is_unknown_text
+from snaky.search.searcher import Searcher
+from snaky.serve.answer import answer_question, format_reply
+from snaky.wiki.repo import WikiRepo
 
 DEFAULT_MCP_COMMAND = ["claude", "-p", "--output-format", "text"]
 
@@ -117,8 +123,37 @@ async def run_mcp_path(
     return records
 
 
-async def run_bot_path(settings, questions: list[Question]) -> list[AnswerRecord]:
-    raise NotImplementedError("봇 경로는 Task 17 답변 생성 이후에 구현한다")
+async def run_bot_path(
+    settings: Settings, questions: list[Question], space: str | None = None
+) -> list[AnswerRecord]:
+    """봇 경로: 질문마다 답변 생성 함수를 직접 호출하고 답을 기록한다."""
+    target_space = space if space is not None else settings.mcp.space
+    engine = make_engine(settings.database_url)
+    llm = LLMClient(settings.llm, settings.embeddings)
+    searcher = Searcher(engine, llm)
+    repo = WikiRepo(settings.wiki_root / target_space)
+    records: list[AnswerRecord] = []
+    try:
+        for question in questions:
+            started = perf_counter()
+            result = await answer_question(
+                engine, llm, searcher, repo, target_space, question.question
+            )
+            seconds = perf_counter() - started
+            records.append(
+                AnswerRecord(
+                    question_id=question.id,
+                    path="bot",
+                    text=format_reply(result),
+                    cited_ids=[item.id for item in result.citations],
+                    confident=result.known,
+                    seconds=seconds,
+                )
+            )
+    finally:
+        await llm.aclose()
+        await engine.dispose()
+    return records
 
 
 def _format_value(key: str, value: float | None) -> str:

@@ -13,10 +13,12 @@ from snaky.eval.questions import load_questions
 from snaky.eval.runner import (
     DEFAULT_MCP_COMMAND,
     resolve_snippets,
+    run_bot_path,
     run_mcp_path,
     write_report,
 )
 from snaky.eval.scoring import Report, score
+from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 
 app = typer.Typer(help="snaky — 팀 지식 위키와 Discord 봇")
@@ -117,7 +119,13 @@ def mcp() -> None:
 @app.command()
 def discord() -> None:
     """Discord 봇을 실행한다."""
-    _not_implemented("discord")
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    asyncio.run(run_discord(settings))
 
 
 @app.command()
@@ -129,17 +137,11 @@ def eval(
     if path not in ("mcp", "bot", "all"):
         typer.echo(f"알 수 없는 경로: {path} (mcp|bot|all 중 하나)", err=True)
         raise typer.Exit(1)
-    if path == "bot":
-        typer.echo("봇 경로는 Task 17 이후 지원", err=True)
-        raise typer.Exit(1)
     try:
         settings = load_settings()
     except Exception as exc:
         typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
         raise typer.Exit(1) from exc
-
-    if path == "all":
-        typer.echo("경고: 봇 경로는 M2 전이라 생략됨", err=True)
 
     questions = load_questions(Path("eval/questions.yaml"))
     meta = _eval_meta(settings)
@@ -149,7 +151,15 @@ def eval(
         try:
             async with engine.connect() as conn:
                 snippet_ids = await resolve_snippets(conn, space, questions)
-                answers = await run_mcp_path(questions, DEFAULT_MCP_COMMAND, conn=conn)
+                answers = []
+                if path in ("mcp", "all"):
+                    answers.extend(
+                        await run_mcp_path(questions, DEFAULT_MCP_COMMAND, conn=conn)
+                    )
+                if path in ("bot", "all"):
+                    answers.extend(
+                        await run_bot_path(settings, questions, space=space)
+                    )
         finally:
             await engine.dispose()
         return score(questions, answers, snippet_ids)
