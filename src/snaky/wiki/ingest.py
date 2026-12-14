@@ -9,7 +9,7 @@ from typing import Literal
 
 import yaml
 from jinja2 import Environment, PackageLoader
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from sqlalchemy import insert, select, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -29,6 +29,7 @@ from snaky.wiki.validate import validate_page
 ITEM_CONTENT_LIMIT = 4000
 QUERY_LIMIT = 2000
 RELATED_PAGE_LIMIT = 8
+_RESERVED_PAGES = {"SCHEMA", "index", "log"}
 
 _LOCK_SQL = "SELECT pg_advisory_lock(hashtext('snaky-ingest:' || :space))"
 _UNLOCK_SQL = "SELECT pg_advisory_unlock(hashtext('snaky-ingest:' || :space))"
@@ -66,11 +67,21 @@ class PageTarget(BaseModel):
     path: str
     reason: str
 
+    @field_validator("path")
+    @classmethod
+    def _strip_md_extension(cls, value: str) -> str:
+        return value.removesuffix(".md")
+
 
 class Extraction(BaseModel):
     facts: list[Claim]
     decisions: list[DecisionClaim]
     targets: list[PageTarget]
+
+    @field_validator("targets")
+    @classmethod
+    def _drop_reserved_targets(cls, targets: list[PageTarget]) -> list[PageTarget]:
+        return [target for target in targets if target.path not in _RESERVED_PAGES]
 
 
 class PageDraft(BaseModel):

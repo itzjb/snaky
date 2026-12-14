@@ -136,6 +136,105 @@ async def test_episode_creates_decision_page_and_commit(db, tmp_path: Path) -> N
     assert rows[0]["pages"] == ["decisions/main-db"]
 
 
+async def test_target_path_md_extension_is_normalized(db, tmp_path: Path) -> None:
+    item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
+    episode_id, (item_id,) = await make_episode(db, [item], final=True)
+
+    page = (
+        "---\n"
+        "title: 메인 DB\n"
+        "type: decision\n"
+        "status: current\n"
+        "updated: 2026-12-14\n"
+        "decided: 2026-12-14\n"
+        f"sources: [s{item_id}]\n"
+        "---\n\n"
+        "# 메인 DB: PostgreSQL\n\n"
+        "## 현재 결정\n"
+        f"PostgreSQL 사용.[^s{item_id}]\n\n"
+        "## 이유\n"
+        f"동시 쓰기 문제.[^s{item_id}]\n\n"
+        "## 이력\n"
+        "| 날짜 | 결정 | 근거 |\n"
+        "|---|---|---|\n"
+        f"| 2026-12-14 | SQLite → PostgreSQL | [^s{item_id}] |\n"
+    )
+    extraction = json_reply(
+        facts=[],
+        decisions=[],
+        targets=[{"path": "decisions/main-db.md", "reason": "결정 반영"}],
+    )
+    llm = FakeLLM(replies=[extraction, draft_reply(page, "PostgreSQL을 쓴다")], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    repo = WikiRepo(tmp_path / "demo")
+    pages = repo.list_pages()
+    assert "decisions/main-db" in pages
+    assert "decisions/main-db.md" not in pages
+    assert repo.read("decisions/main-db") is not None
+
+    index = repo.read("index")
+    assert index is not None
+    assert "[[decisions/main-db]]" in index
+    assert "[[decisions/main-db.md]]" not in index
+
+    rows = (await db.execute(select(wiki_changes))).mappings().all()
+    assert len(rows) == 1
+    assert rows[0]["pages"] == ["decisions/main-db"]
+
+
+async def test_reserved_targets_are_skipped(db, tmp_path: Path) -> None:
+    item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
+    episode_id, (item_id,) = await make_episode(db, [item], final=True)
+
+    page = (
+        "---\n"
+        "title: 메인 DB\n"
+        "type: decision\n"
+        "status: current\n"
+        "updated: 2026-12-14\n"
+        "decided: 2026-12-14\n"
+        f"sources: [s{item_id}]\n"
+        "---\n\n"
+        "# 메인 DB: PostgreSQL\n\n"
+        "## 현재 결정\n"
+        f"PostgreSQL 사용.[^s{item_id}]\n\n"
+        "## 이유\n"
+        f"동시 쓰기 문제.[^s{item_id}]\n\n"
+        "## 이력\n"
+        "| 날짜 | 결정 | 근거 |\n"
+        "|---|---|---|\n"
+        f"| 2026-12-14 | SQLite → PostgreSQL | [^s{item_id}] |\n"
+    )
+    extraction = json_reply(
+        facts=[],
+        decisions=[],
+        targets=[
+            {"path": "index.md", "reason": "목차 갱신"},
+            {"path": "decisions/main-db.md", "reason": "결정 반영"},
+        ],
+    )
+    llm = FakeLLM(replies=[extraction, draft_reply(page, "PostgreSQL을 쓴다")], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    assert [change.path for change in result.changes] == ["decisions/main-db"]
+
+    repo = WikiRepo(tmp_path / "demo")
+    assert not (tmp_path / "demo" / "index.md.md").exists()
+    index = repo.read("index")
+    assert index is not None
+    assert "[[decisions/main-db]]" in index
+    assert repo.list_pages() == ["decisions/main-db", "overview"]
+
+    rows = (await db.execute(select(wiki_changes))).mappings().all()
+    assert len(rows) == 1
+    assert rows[0]["pages"] == ["decisions/main-db"]
+
+
 async def test_invalid_page_retried_then_episode_rejected(db, tmp_path: Path) -> None:
     item = make_item(content="없는 자료를 인용하는 에피소드")
     episode_id, _ids = await make_episode(db, [item])
