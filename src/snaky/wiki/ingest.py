@@ -62,6 +62,19 @@ class DecisionClaim(BaseModel):
     at: date
     source_ids: list[int]
 
+    @field_validator("previous", mode="before")
+    @classmethod
+    def _normalize_previous(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return value or None
+        if isinstance(value, list):
+            if not value:
+                return None
+            return ", ".join(str(item) for item in value)
+        return str(value)
+
     @field_validator("at", mode="before")
     @classmethod
     def _normalize_at(cls, value: object) -> object:

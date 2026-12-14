@@ -87,6 +87,51 @@ def test_decision_claim_normalizes_datetime_string_to_date() -> None:
     assert claim.at == date(2026, 12, 10)
 
 
+def test_decision_claim_normalizes_empty_list_previous_to_none() -> None:
+    claim = DecisionClaim.model_validate(
+        {
+            "topic": "메인 DB",
+            "decision": "PostgreSQL 사용",
+            "status": "decided",
+            "previous": [],
+            "at": "2026-12-10",
+            "source_ids": [1],
+        }
+    )
+
+    assert claim.previous is None
+
+
+def test_decision_claim_normalizes_single_item_list_previous() -> None:
+    claim = DecisionClaim.model_validate(
+        {
+            "topic": "메인 DB",
+            "decision": "PostgreSQL 사용",
+            "status": "decided",
+            "previous": ["SQLite"],
+            "at": "2026-12-10",
+            "source_ids": [1],
+        }
+    )
+
+    assert claim.previous == "SQLite"
+
+
+def test_decision_claim_normalizes_multi_item_list_previous() -> None:
+    claim = DecisionClaim.model_validate(
+        {
+            "topic": "메인 DB",
+            "decision": "PostgreSQL 사용",
+            "status": "decided",
+            "previous": ["A", "B"],
+            "at": "2026-12-10",
+            "source_ids": [1],
+        }
+    )
+
+    assert claim.previous == "A, B"
+
+
 def test_decision_claim_normalizes_datetime_to_date() -> None:
     claim = DecisionClaim(
         topic="메인 DB",
@@ -556,6 +601,54 @@ async def test_episode_accepts_decision_at_with_time(db, tmp_path: Path) -> None
                 "status": "decided",
                 "previous": "SQLite",
                 "at": "2026-12-14 12:00",
+                "source_ids": [item_id],
+            }
+        ],
+        targets=[{"path": "decisions/main-db", "reason": "결정 반영"}],
+    )
+    llm = FakeLLM(replies=[extraction, draft_reply(page, "PostgreSQL을 쓴다")], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    assert result.commit is not None
+    assert [change.path for change in result.changes] == ["decisions/main-db"]
+    repo = WikiRepo(tmp_path / "demo")
+    assert repo.read("decisions/main-db") is not None
+
+
+async def test_episode_accepts_decision_previous_as_list(db, tmp_path: Path) -> None:
+    item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
+    episode_id, (item_id,) = await make_episode(db, [item], final=True)
+
+    page = (
+        "---\n"
+        "title: 메인 DB\n"
+        "type: decision\n"
+        "status: current\n"
+        "updated: 2026-12-14\n"
+        "decided: 2026-12-14\n"
+        f"sources: [s{item_id}]\n"
+        "---\n\n"
+        "# 메인 DB: PostgreSQL\n\n"
+        "## 현재 결정\n"
+        f"PostgreSQL 사용.[^s{item_id}]\n\n"
+        "## 이유\n"
+        f"동시 쓰기 문제.[^s{item_id}]\n\n"
+        "## 이력\n"
+        "| 날짜 | 결정 | 근거 |\n"
+        "|---|---|---|\n"
+        f"| 2026-12-14 | SQLite → PostgreSQL | [^s{item_id}] |\n"
+    )
+    extraction = json_reply(
+        facts=[],
+        decisions=[
+            {
+                "topic": "메인 DB",
+                "decision": "PostgreSQL 사용",
+                "status": "decided",
+                "previous": [],
+                "at": "2026-12-14",
                 "source_ids": [item_id],
             }
         ],
