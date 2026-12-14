@@ -1,5 +1,7 @@
 위키 페이지 `{{ path }}` 를 원본 항목과 추출 결과에 맞게 전체 다시 쓴다.
-결과는 PageDraft JSON 하나로만 낸다. content 는 frontmatter 를 포함한 페이지 전체다.
+결과는 PageDraft JSON 하나로만 낸다.
+출력 JSON 필드는 content, summary 두 개뿐이다. path 필드는 넣지 않는다.
+content 는 frontmatter 를 포함한 페이지 전체, summary 는 index.md 에 쓸 한 줄 요약이다.
 
 ## 기존 페이지
 {{ existing_page }}

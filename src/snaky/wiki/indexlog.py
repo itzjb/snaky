@@ -18,7 +18,7 @@ class PageChange(BaseModel):
 
 
 def _index_line(path: str, metas: dict[str, PageMeta], summaries: dict[str, str]) -> str:
-    summary = summaries[path] if path in summaries else metas[path].title
+    summary = summaries.get(path) or metas[path].title
     return f"- [[{path}]] — {summary}"
 
 
