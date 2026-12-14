@@ -9,7 +9,14 @@ from typing import Protocol
 
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from snaky.collectors.github.loop import github_loop
+from snaky.config import Settings
+from snaky.core.db import make_engine
+from snaky.core.llm import LLMClient
+from snaky.search.indexer import Indexer
+from snaky.search.searcher import Searcher
 from snaky.wiki.episodes import claim_next_job, finish_job, promote_due
+from snaky.wiki.ingest import IngestPipeline
 
 logger = logging.getLogger(__name__)
 
@@ -94,3 +101,29 @@ async def promote_loop(
             await asyncio.wait_for(stop.wait(), timeout=every)
         except TimeoutError:
             pass
+
+
+async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
+    """GitHub 수집·에피소드 승격·ingest 소비 루프를 함께 돌린다.
+
+    notion_loop 는 M3에서 연결한다. stop 이 설정되면 모든 루프가 끝나고
+    사용한 LLM 클라이언트와 DB 엔진을 정리한다.
+    """
+    engine = make_engine(settings.database_url)
+    llm = LLMClient(settings.llm, settings.embeddings)
+    try:
+        pipeline = IngestPipeline(
+            engine,
+            llm,
+            Searcher(engine, llm),
+            Indexer(engine, llm),
+            settings.wiki_root,
+        )
+        await asyncio.gather(
+            github_loop(settings, stop),
+            promote_loop(engine, stop),
+            consume_loop(engine, pipeline, stop),
+        )
+    finally:
+        await llm.aclose()
+        await engine.dispose()

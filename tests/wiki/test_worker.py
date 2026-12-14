@@ -1,19 +1,22 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
+import pytest
 from sqlalchemy import select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from snaky.config import EmbeddingConfig, EndpointConfig, McpConfig, Settings
 from snaky.core.items import upsert_item
-from snaky.core.tables import episodes, jobs
+from snaky.core.tables import DIM, episodes, jobs
 from snaky.core.types import Kind, SourceItem, SourceItemIn
 from snaky.wiki.episodes import touch_episode
-from snaky.wiki.worker import consume_loop, consume_once, promote_loop
+from snaky.wiki.worker import consume_loop, consume_once, promote_loop, run_worker
 
 BASE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
@@ -251,3 +254,45 @@ async def test_promote_loop_marks_quiet_discord_episode_ready(db: AsyncConnectio
         await asyncio.wait_for(task, timeout=2)
 
     assert await latest_job_id(db) > 0
+
+
+# --- run_worker ---
+
+
+async def test_run_worker_starts_all_loops_and_stops(
+    db: AsyncConnection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stop = asyncio.Event()
+    started: list[str] = []
+
+    def fake(name: str) -> Callable[..., Awaitable[None]]:
+        async def loop(*_args: object) -> None:
+            started.append(name)
+            await stop.wait()
+
+        return loop
+
+    monkeypatch.setattr("snaky.wiki.worker.github_loop", fake("github"))
+    monkeypatch.setattr("snaky.wiki.worker.promote_loop", fake("promote"))
+    monkeypatch.setattr("snaky.wiki.worker.consume_loop", fake("consume"))
+
+    settings = Settings(
+        llm=EndpointConfig(base_url="http://127.0.0.1:9/v1", model="fake"),
+        embeddings=EmbeddingConfig(
+            base_url="http://127.0.0.1:9/v1", model="fake", dim=DIM
+        ),
+        database_url=str(db.engine.url),
+        wiki_root=tmp_path,
+        spaces={},
+        mcp=McpConfig(space="demo"),
+    )
+
+    task = asyncio.create_task(run_worker(settings, stop))
+    try:
+        deadline = asyncio.get_running_loop().time() + 2
+        while len(started) < 3 and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.01)
+        assert set(started) == {"github", "promote", "consume"}
+    finally:
+        stop.set()
+        await asyncio.wait_for(task, timeout=2)
