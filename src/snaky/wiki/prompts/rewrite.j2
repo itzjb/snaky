@@ -18,6 +18,9 @@ content 는 frontmatter 를 포함한 페이지 전체, summary 는 index.md 에
 
 ## 작성 조건
 - 오늘 날짜: {{ today }}
+- type 은 폴더와 맞춘다: decisions→decision, topics→topic, people→person, meetings→meeting.
+- type=decision 이면 `## 현재 결정`, `## 이유`, `## 이력` 섹션을 이 순서대로 반드시 넣는다.
+- decisions/ 가 아닌 경로에는 type=decision 을 쓰지 않는다.
 - 각주는 `[^s<id>]` 참조만 쓰고 정의 줄은 쓰지 않는다.
 - 이력 표의 기존 줄은 지우거나 고치지 않고 새 줄만 위에 추가한다.
 - 링크는 실제로 있는 페이지만 가리킨다.
