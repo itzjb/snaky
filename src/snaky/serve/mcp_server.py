@@ -6,16 +6,19 @@ import difflib
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import uvicorn
 from mcp.server.fastmcp import FastMCP
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from snaky.config import Settings
+from snaky.core.db import make_engine
 from snaky.core.items import get_items, neighbors
-from snaky.core.llm import LLM
+from snaky.core.llm import LLM, LLMClient
 from snaky.core.tables import wiki_changes
 from snaky.core.types import SourceItem
 from snaky.search.searcher import Scope, Searcher
+from snaky.serve.auth import ASGIApp, BearerAuthMiddleware
 from snaky.wiki.repo import WikiRepo
 
 INSTRUCTIONS = """권장 사용 순서
@@ -164,4 +167,25 @@ def build_server(settings: Settings, engine: AsyncEngine, llm: LLM) -> FastMCP:
     return server
 
 
-__all__: list[str] = ["build_server"]
+def _build_http_app(settings: Settings, engine: AsyncEngine, llm: LLM) -> ASGIApp:
+    """Streamable HTTP 앱에 Bearer 토큰 인증을 붙여 만든다."""
+    server = build_server(settings, engine, llm)
+    return BearerAuthMiddleware(server.streamable_http_app(), settings.mcp_token)
+
+
+async def serve_mcp(settings: Settings) -> None:
+    """MCP 서버를 Streamable HTTP 로 서빙한다."""
+    engine = make_engine(settings.database_url)
+    llm = LLMClient(settings.llm, settings.embeddings)
+    try:
+        app = _build_http_app(settings, engine, llm)
+        config = uvicorn.Config(
+            app, host=settings.mcp.host, port=settings.mcp.port, log_level="info"
+        )
+        await uvicorn.Server(config).serve()
+    finally:
+        await llm.aclose()
+        await engine.dispose()
+
+
+__all__: list[str] = ["build_server", "serve_mcp"]

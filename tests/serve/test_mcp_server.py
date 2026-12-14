@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import asyncio
 import json
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import CallToolResult, TextContent
 from sqlalchemy import insert
@@ -15,8 +19,10 @@ from snaky.core.llm import FakeLLM
 from snaky.core.tables import DIM, wiki_changes
 from snaky.core.types import Kind, SourceItemIn
 from snaky.search.indexer import Indexer
-from snaky.serve.mcp_server import build_server
+from snaky.serve.mcp_server import _build_http_app, build_server
 from snaky.wiki.repo import WikiRepo
+
+TOKEN = "secret-token"
 
 BASE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 PAGE = (
@@ -36,7 +42,7 @@ def make_llm() -> FakeLLM:
     return FakeLLM(replies=lambda system, user: "{}", dim=DIM)
 
 
-def make_settings(wiki_root: Path) -> Settings:
+def make_settings(wiki_root: Path, mcp_token: str = "") -> Settings:
     return Settings(
         llm=EndpointConfig(base_url="http://localhost/v1", model="test"),
         embeddings=EmbeddingConfig(base_url="http://localhost/v1", model="test-embed", dim=DIM),
@@ -44,7 +50,38 @@ def make_settings(wiki_root: Path) -> Settings:
         wiki_root=wiki_root,
         spaces={"demo": SpaceConfig()},
         mcp=McpConfig(space="demo"),
+        mcp_token=mcp_token,
     )
+
+
+@asynccontextmanager
+async def running_lifespan(app: Any) -> AsyncIterator[None]:
+    """uvicorn 대신 ASGI lifespan 을 직접 돌려 세션 매니저를 시작한다."""
+    inbox: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+    await inbox.put({"type": "lifespan.startup"})
+    started = asyncio.Event()
+    failure: list[str] = []
+
+    async def receive() -> dict[str, Any]:
+        return await inbox.get()
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "lifespan.startup.complete":
+            started.set()
+        elif message["type"] == "lifespan.startup.failed":
+            failure.append(message.get("message", ""))
+            started.set()
+
+    task = asyncio.create_task(app({"type": "lifespan"}, receive, send))
+    await started.wait()
+    if failure:
+        task.cancel()
+        raise RuntimeError(f"lifespan 시작 실패: {failure[0]}")
+    try:
+        yield
+    finally:
+        await inbox.put({"type": "lifespan.shutdown"})
+        await task
 
 
 def make_item(**overrides: object) -> SourceItemIn:
@@ -308,3 +345,28 @@ async def test_search_rejects_unknown_scope(db, tmp_path):
 
     assert result.isError
     assert "scope" in error_text(result)
+
+
+async def test_request_without_token_is_401(db, tmp_path):
+    app = _build_http_app(make_settings(tmp_path, mcp_token=TOKEN), db.engine, make_llm())
+    transport = httpx.ASGITransport(app=app)
+
+    async with running_lifespan(app), httpx.AsyncClient(
+        transport=transport, base_url="http://snaky.test"
+    ) as client:
+        missing = await client.get("/mcp")
+        wrong = await client.get("/mcp", headers={"Authorization": "Bearer wrong-token"})
+        valid = await client.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {TOKEN}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            content=b"{}",
+        )
+
+    assert missing.status_code == 401
+    assert missing.json() == {"error": "unauthorized"}
+    assert wrong.status_code == 401
+    assert valid.status_code != 401

@@ -4,6 +4,7 @@ import typer
 
 from snaky.config import load_settings
 from snaky.core.doctor import run_doctor
+from snaky.serve.mcp_server import serve_mcp
 
 app = typer.Typer(help="snaky — 팀 지식 위키와 Discord 봇")
 
@@ -39,7 +40,13 @@ def worker() -> None:
 @app.command()
 def mcp() -> None:
     """MCP 서버를 실행한다."""
-    _not_implemented("mcp")
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    asyncio.run(serve_mcp(settings))
 
 
 @app.command()
