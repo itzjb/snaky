@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+import respx
+from pydantic import BaseModel
+
+from snaky.config import EmbeddingConfig, EndpointConfig
+from snaky.core.llm import FakeLLM, LLMClient, LLMOutputError
+
+pytestmark = pytest.mark.asyncio
+
+CHAT_URL = "https://llm.test/v1/chat/completions"
+EMBEDDINGS_URL = "https://llm.test/v1/embeddings"
+
+
+class Answer(BaseModel):
+    a: int
+
+
+def make_client(dim: int = 8) -> LLMClient:
+    return LLMClient(
+        llm=EndpointConfig(base_url="https://llm.test/v1", model="chat-model"),
+        emb=EmbeddingConfig(base_url="https://llm.test/v1", model="embed-model", dim=dim),
+    )
+
+
+def chat_response(content: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "chat-model",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+        },
+    )
+
+
+def embeddings_response(request: httpx.Request, dim: int) -> httpx.Response:
+    body = json.loads(request.content)
+    inputs = body["input"]
+    return httpx.Response(
+        200,
+        json={
+            "object": "list",
+            "model": "embed-model",
+            "data": [
+                {"object": "embedding", "index": i, "embedding": [0.1] * dim}
+                for i, _ in enumerate(inputs)
+            ],
+        },
+    )
+
+
+@respx.mock
+async def test_chat_json_strips_code_fence():
+    route = respx.post(CHAT_URL).mock(
+        return_value=chat_response('설명\n```json\n{"a": 1}\n```\n끝')
+    )
+
+    result = await make_client().chat_json("system", "user", Answer)
+
+    assert result == Answer(a=1)
+    assert route.call_count == 1
+
+
+@respx.mock
+async def test_chat_json_retries_once():
+    route = respx.post(CHAT_URL).mock(
+        side_effect=[
+            chat_response("oops"),
+            chat_response('{"a": 1}'),
+        ]
+    )
+
+    result = await make_client().chat_json("system", "user", Answer)
+
+    assert result == Answer(a=1)
+    assert route.call_count == 2
+    retry_body = json.loads(route.calls[1].request.content)
+    assert "파싱" in retry_body["messages"][-1]["content"]
+
+
+@respx.mock
+async def test_chat_json_raises_after_two_failures():
+    route = respx.post(CHAT_URL).mock(return_value=chat_response("oops"))
+
+    with pytest.raises(LLMOutputError):
+        await make_client().chat_json("system", "user", Answer)
+
+    assert route.call_count == 2
+
+
+@respx.mock
+async def test_embed_checks_dim():
+    respx.post(EMBEDDINGS_URL).mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "object": "list",
+                "model": "embed-model",
+                "data": [{"object": "embedding", "index": 0, "embedding": [0.1] * 4}],
+            },
+        )
+    )
+
+    with pytest.raises(LLMOutputError):
+        await make_client(dim=8).embed(["hello"])
+
+
+@respx.mock
+async def test_embed_splits_into_batches_of_64():
+    route = respx.post(EMBEDDINGS_URL).mock(
+        side_effect=lambda request: embeddings_response(request, dim=8)
+    )
+
+    vectors = await make_client(dim=8).embed([f"text-{i}" for i in range(65)])
+
+    assert len(vectors) == 65
+    assert route.call_count == 2
+    batch_sizes = [len(json.loads(call.request.content)["input"]) for call in route.calls]
+    assert batch_sizes == [64, 1]
+
+
+async def test_fake_llm_embeddings_are_deterministic():
+    fake = FakeLLM(replies=[], dim=8)
+
+    first = await fake.embed(["같은 텍스트"])
+    second = await fake.embed(["같은 텍스트"])
+    other = await fake.embed(["다른 텍스트"])
+
+    assert first == second
+    assert len(first[0]) == 8
+    assert first != other
+
+
+async def test_fake_llm_uses_callable_reply():
+    def reply(system: str, user: str) -> str:
+        assert system == "system"
+        assert user == "user"
+        return '{"a": 2}'
+
+    fake = FakeLLM(replies=reply)
+
+    assert await fake.chat_json("system", "user", Answer) == Answer(a=2)
