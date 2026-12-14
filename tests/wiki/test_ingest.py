@@ -466,6 +466,64 @@ async def test_reversed_decision_keeps_history(db, tmp_path: Path) -> None:
     assert "PostgreSQL" in current
 
 
+async def rewrite_prompt_for_decision(db, tmp_path: Path) -> str:
+    """결정 페이지 재작성 프롬프트(두 번째 LLM 호출의 user)를 돌려준다."""
+    item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
+    episode_id, (item_id,) = await make_episode(db, [item], final=True)
+
+    page = (
+        "---\n"
+        "title: 메인 DB\n"
+        "type: decision\n"
+        "status: current\n"
+        "updated: 2026-12-14\n"
+        "decided: 2026-12-14\n"
+        f"sources: [s{item_id}]\n"
+        "---\n\n"
+        "# 메인 DB: PostgreSQL\n\n"
+        "## 현재 결정\n"
+        f"PostgreSQL 사용.[^s{item_id}]\n\n"
+        "## 이유\n"
+        f"동시 쓰기 문제.[^s{item_id}]\n\n"
+        "## 이력\n"
+        "| 날짜 | 결정 | 근거 |\n"
+        "|---|---|---|\n"
+        f"| 2026-12-14 | SQLite → PostgreSQL | [^s{item_id}] |\n"
+    )
+    extraction = json_reply(
+        facts=[],
+        decisions=[],
+        targets=[{"path": "decisions/main-db", "reason": "결정 반영"}],
+    )
+    llm = FakeLLM(replies=[extraction, draft_reply(page, "PostgreSQL을 쓴다")], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    assert len(llm.calls) == 2
+    _system, user = llm.calls[1]
+    return user
+
+
+async def test_rewrite_prompt_requires_decision_sections(db, tmp_path: Path) -> None:
+    prompt = await rewrite_prompt_for_decision(db, tmp_path)
+
+    assert "type=decision 이면" in prompt
+    assert "## 현재 결정" in prompt
+    assert "## 이유" in prompt
+    assert "## 이력" in prompt
+
+
+async def test_rewrite_prompt_matches_type_to_folder(db, tmp_path: Path) -> None:
+    prompt = await rewrite_prompt_for_decision(db, tmp_path)
+
+    assert "decisions/ 가 아닌 경로에는 type=decision 을 쓰지 않는다" in prompt
+    assert "decisions→decision" in prompt
+    assert "topics→topic" in prompt
+    assert "people→person" in prompt
+    assert "meetings→meeting" in prompt
+
+
 async def test_episode_accepts_decision_at_with_time(db, tmp_path: Path) -> None:
     item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
     episode_id, (item_id,) = await make_episode(db, [item], final=True)
