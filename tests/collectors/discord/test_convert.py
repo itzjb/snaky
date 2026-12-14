@@ -10,7 +10,7 @@ from typing import Any, cast
 from unittest.mock import Mock
 
 import discord
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from snaky.collectors.discord.convert import (
     backfill_channel,
@@ -20,8 +20,8 @@ from snaky.collectors.discord.convert import (
     store_message,
 )
 from snaky.core.llm import FakeLLM
-from snaky.core.tables import DIM, cursors, episodes, items
-from snaky.core.types import Kind
+from snaky.core.tables import DIM, chunks, cursors, episodes, items
+from snaky.core.types import Kind, SourceItem
 from snaky.search.indexer import Indexer
 
 SPACE = "demo"
@@ -51,6 +51,20 @@ class FakeMessage:
 def make_indexer(db: Any) -> Indexer:
     llm = FakeLLM(replies=lambda system, user: "{}", dim=DIM)
     return Indexer(db.engine, llm)
+
+
+class RecordingIndexer(Indexer):
+    """색인 호출을 기록하는 테스트용 Indexer."""
+
+    def __init__(self, db: Any) -> None:
+        super().__init__(
+            db.engine, FakeLLM(replies=lambda system, user: "{}", dim=DIM)
+        )
+        self.indexed: list[int] = []
+
+    async def index_item(self, item: SourceItem) -> None:
+        self.indexed.append(item.id)
+        await super().index_item(item)
 
 
 async def aiter_messages(messages: list[FakeMessage]) -> AsyncIterator[FakeMessage]:
@@ -303,3 +317,34 @@ async def test_edit_creates_new_version(db: Any) -> None:
     assert episode_rows[0]["lane"] == "live"
     assert episode_rows[0]["status"] == "open"
     assert episode_rows[0]["item_ids"] == [versions[0]["id"], versions[1]["id"]]
+
+
+async def test_attachment_message_resave_keeps_single_version_and_chunk(db: Any) -> None:
+    indexer = RecordingIndexer(db)
+    attachment = ("notes.txt", "https://cdn.example/notes.txt?ex=1&is=2")
+    msg = FakeMessage(id=401, content="첨부 메시지", attachments=[attachment])
+
+    await store_message(db, indexer, SPACE, msg, "live")
+    await store_message(db, indexer, SPACE, msg, "live")
+
+    rows = (
+        await db.execute(select(items).where(items.c.external_id == "200/401"))
+    ).mappings().all()
+    assert len(rows) == 1
+    assert rows[0]["version"] == 1
+    assert rows[0]["metadata"]["attachments"] == [["notes.txt", attachment[1]]]
+    item_id = rows[0]["id"]
+
+    chunk_count = (
+        await db.execute(
+            select(func.count())
+            .select_from(chunks)
+            .where(
+                chunks.c.space == SPACE,
+                chunks.c.owner_type == "item",
+                chunks.c.owner_ref == f"s{item_id}",
+            )
+        )
+    ).scalar_one()
+    assert chunk_count == 1
+    assert indexer.indexed == [item_id]
