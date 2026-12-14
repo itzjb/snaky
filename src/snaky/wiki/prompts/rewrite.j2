@@ -1,0 +1,27 @@
+위키 페이지 `{{ path }}` 를 원본 항목과 추출 결과에 맞게 전체 다시 쓴다.
+결과는 PageDraft JSON 하나로만 낸다. content 는 frontmatter 를 포함한 페이지 전체다.
+
+## 기존 페이지
+{{ existing_page }}
+
+## 추출 결과
+{{ extraction_json }}
+
+## 원본 발췌
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% endfor %}
+
+## 작성 조건
+- 오늘 날짜: {{ today }}
+- 각주는 `[^s<id>]` 참조만 쓰고 정의 줄은 쓰지 않는다.
+- 이력 표의 기존 줄은 지우거나 고치지 않고 새 줄만 위에 추가한다.
+- 링크는 실제로 있는 페이지만 가리킨다.
+{% if errors %}
+## 이전 초안의 오류
+{% for error in errors %}
+- {{ error }}
+{% endfor %}
+{% endif %}

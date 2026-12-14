@@ -1,4 +1,5 @@
 import asyncio
+import signal
 
 import typer
 
@@ -33,7 +34,22 @@ def doctor() -> None:
 @app.command()
 def worker() -> None:
     """GitHub·Notion 수집 워커를 실행한다."""
-    _not_implemented("worker")
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    from snaky.wiki.worker import run_worker  # pyright: ignore[reportAttributeAccessIssue]
+
+    async def run() -> None:
+        stop = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            loop.add_signal_handler(sig, stop.set)
+        await run_worker(settings, stop)
+
+    asyncio.run(run())
 
 
 @app.command()
