@@ -194,9 +194,89 @@ async def test_run_mcp_path_raises_on_nonzero_exit(db):
         )
 
 
-async def test_run_bot_path_is_not_implemented():
-    with pytest.raises(NotImplementedError, match="Task 17"):
-        await run_bot_path(settings=None, questions=[])
+async def test_run_bot_path_records_bot_answers(monkeypatch, tmp_path):
+    from snaky.config import (
+        EmbeddingConfig,
+        EndpointConfig,
+        McpConfig,
+        Settings,
+        SpaceConfig,
+    )
+    from snaky.core.types import SourceItem
+    from snaky.eval import runner as runner_module
+    from snaky.serve.answer import AnswerResult, format_reply
+
+    item = SourceItem(
+        id=7,
+        version=1,
+        deleted=False,
+        space="demo",
+        source="discord",
+        kind=Kind.MESSAGE,
+        external_id="200/10",
+        url="https://discord.com/channels/10/200/10",
+        author="alice",
+        created_at=datetime(2026, 12, 10, tzinfo=UTC),
+        updated_at=datetime(2026, 12, 10, tzinfo=UTC),
+        content="DB는 Postgres로 쓴다",
+        metadata={"channel_name": "backend"},
+    )
+    result = AnswerResult(
+        known=True,
+        text="Postgres를 쓴다.",
+        citations=[item],
+        nearest=[],
+        timings={"search": 0.0, "llm": 0.0, "other": 0.0},
+    )
+    calls: list[tuple[str, str]] = []
+
+    async def fake_answer(engine, llm, searcher, repo, space, question):
+        calls.append((space, question))
+        return result
+
+    class DummyEngine:
+        disposed = False
+
+        async def dispose(self) -> None:
+            self.disposed = True
+
+    class DummyLLM:
+        closed = False
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    settings = Settings(
+        llm=EndpointConfig(base_url="http://localhost/v1", model="test"),
+        embeddings=EmbeddingConfig(
+            base_url="http://localhost/v1", model="test-embed", dim=8
+        ),
+        database_url="postgresql+psycopg://unused",
+        wiki_root=tmp_path,
+        spaces={"demo": SpaceConfig()},
+        mcp=McpConfig(space="demo"),
+    )
+    engine = DummyEngine()
+    llm = DummyLLM()
+    monkeypatch.setattr(runner_module, "make_engine", lambda url: engine)
+    monkeypatch.setattr(runner_module, "LLMClient", lambda llm_cfg, emb_cfg: llm)
+    monkeypatch.setattr(runner_module, "answer_question", fake_answer)
+
+    answers = await run_bot_path(
+        settings, [make_question(id="q1", question="DB 뭐 써?")]
+    )
+
+    assert len(answers) == 1
+    answer = answers[0]
+    assert answer.question_id == "q1"
+    assert answer.path == "bot"
+    assert answer.text == format_reply(result)
+    assert answer.cited_ids == [item.id]
+    assert answer.confident is True
+    assert answer.seconds >= 0
+    assert calls == [("demo", "DB 뭐 써?")]
+    assert engine.disposed is True
+    assert llm.closed is True
 
 
 def test_report_file_contains_thresholds(tmp_path):
