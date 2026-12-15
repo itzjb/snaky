@@ -342,7 +342,7 @@ def _mask_password(message: str, url: str) -> str:
     return message
 
 
-def _default_wiki_root() -> Path:
+def default_wiki_root() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     return base / "snaky" / "wiki"
@@ -370,7 +370,7 @@ class _Draft:
     mcp_token: str = ""
     public_url: str = ""
     tunnel: Literal["none", "ngrok"] = "none"
-    wiki_root: Path = field(default_factory=_default_wiki_root)
+    wiki_root: Path = field(default_factory=default_wiki_root)
 
     @property
     def current(self) -> SpaceConfig:

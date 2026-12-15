@@ -123,7 +123,7 @@ async def _collect_database_items(
         await engine.dispose()
 
 
-async def _check_mcp(settings: Settings) -> StatusItem:
+async def check_mcp(settings: Settings) -> StatusItem:
     host = "127.0.0.1" if settings.mcp.host == "0.0.0.0" else settings.mcp.host
     try:
         _reader, writer = await asyncio.wait_for(
@@ -143,5 +143,5 @@ async def _check_mcp(settings: Settings) -> StatusItem:
 async def collect_status(settings: Settings) -> list[StatusItem]:
     """DB·MCP·작업 큐·최근 변경 상태를 모은다. 실패는 예외 대신 ok=False로 보고한다."""
     db_item, jobs_item, changes_item = await _collect_database_items(settings)
-    mcp_item = await _check_mcp(settings)
+    mcp_item = await check_mcp(settings)
     return [db_item, mcp_item, jobs_item, changes_item]

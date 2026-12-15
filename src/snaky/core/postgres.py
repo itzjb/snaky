@@ -34,7 +34,7 @@ def password_from_url(url: str) -> str:
     return make_url(url).password or ""
 
 
-def _default_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+def default_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
     return subprocess.run(args, capture_output=True, text=True, check=False)
 
 
@@ -171,7 +171,7 @@ def ensure_postgres(
     port: int,
     password: str,
     *,
-    runner: Runner = _default_runner,
+    runner: Runner = default_runner,
     timeout: float = 30.0,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
@@ -206,3 +206,34 @@ def ensure_postgres(
         if not running:
             _run(["docker", "start", CONTAINER], runner, action="컨테이너 시작")
     _wait_ready(runner, timeout=timeout, sleep=sleep)
+
+
+def managed_storage(runner: Runner = default_runner) -> list[str]:
+    """snaky가 만든 컨테이너와 볼륨 중 남아 있는 것의 이름."""
+    # Docker가 꺼져 있으면 여기서 오류가 난다. 없다고 잘못 알리지 않는다
+    found = _run(
+        ["docker", "volume", "ls", "--format", "{{.Name}}"], runner, action="볼륨 확인"
+    ).stdout.split()
+    names: list[str] = []
+    data = _inspect(runner)
+    if data is not None:
+        labels = _as_dict(_as_dict(data.get("Config")).get("Labels"))
+        key, value = MANAGED_LABEL.split("=", 1)
+        if labels.get(key) != value:
+            raise PostgresError(
+                f"컨테이너 '{CONTAINER}'는 snaky가 만든 것이 아니어서 지우지 않습니다. "
+                "직접 확인해 주세요."
+            )
+        names.append(CONTAINER)
+    if VOLUME in found:
+        names.append(VOLUME)
+    return names
+
+
+def remove_storage(runner: Runner = default_runner) -> None:
+    """snaky가 만든 컨테이너와 볼륨을 지운다."""
+    names = managed_storage(runner)
+    if CONTAINER in names:
+        _run(["docker", "rm", "-f", CONTAINER], runner, action="컨테이너 삭제")
+    if VOLUME in names:
+        _run(["docker", "volume", "rm", VOLUME], runner, action="볼륨 삭제")

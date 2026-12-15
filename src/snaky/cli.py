@@ -10,6 +10,7 @@ from pathlib import Path
 import typer
 from click.exceptions import Abort as ClickAbort
 
+from snaky import cleanup
 from snaky.banner import ACCENT, DIM, WIDTH, open_screen, paint, text_width
 from snaky.config import Settings, load_settings, resolve_config_path
 from snaky.core.db import make_engine
@@ -43,7 +44,7 @@ from snaky.setup import (
     run_setup,
 )
 from snaky.setup_prompt import GoBack, default_prompter
-from snaky.status import collect_status
+from snaky.status import check_mcp, collect_status
 from snaky.team import invite_lines, open_access, team_screen
 
 app = typer.Typer(
@@ -404,6 +405,55 @@ def status() -> None:
     typer.echo(f"소스: {_source_names(settings)}")
     for item in asyncio.run(collect_status(settings)):
         typer.echo(f"{item.label}: {item.value}")
+
+
+@app.command()
+def delete() -> None:
+    """snaky가 이 컴퓨터에 만든 DB·위키·설정을 모두 지운다."""
+    if not _stdin_is_tty():
+        typer.echo("삭제는 터미널에서만 할 수 있습니다.", err=True)
+        raise typer.Exit(1)
+    try:
+        settings = load_settings()
+    except Exception:  # noqa: BLE001 — 설정이 깨졌어도 지울 수 있어야 한다
+        settings = None
+    if settings is not None and asyncio.run(check_mcp(settings)).ok:
+        typer.echo("snaky 서버가 켜져 있습니다. Ctrl+C로 끈 뒤 다시 실행하세요.", err=True)
+        raise typer.Exit(1)
+    try:
+        plan = cleanup.make_plan(settings)
+    except Exception as exc:
+        typer.echo(f"지울 것을 확인하지 못해 아무것도 지우지 않았습니다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    if not plan.targets:
+        typer.echo("지울 것이 없습니다.")
+    else:
+        typer.echo("아래를 지웁니다. 되돌릴 수 없습니다.\n")
+        for target in plan.targets:
+            typer.echo(f"  {pad(target.label, 6)}{target.detail}")
+    for note in plan.kept:
+        typer.echo(f"  {pad('남김', 6)}{note}")
+    if not plan.targets:
+        return
+
+    typer.echo("")
+    try:
+        answer = typer.prompt("지우려면 '삭제'를 입력하세요", default="", show_default=False)
+    except (KeyboardInterrupt, ClickAbort, typer.Abort):
+        answer = ""
+    if answer.strip() != "삭제":
+        typer.echo("아무것도 지우지 않았습니다.")
+        return
+    for target in plan.targets:
+        try:
+            target.remove()
+        except Exception as exc:
+            typer.echo(f"✗ {target.label}을(를) 지우지 못해 멈췄습니다: {exc}", err=True)
+            typer.echo("해결한 뒤 `snaky delete`를 다시 실행하세요.", err=True)
+            raise typer.Exit(1) from exc
+        typer.echo(f"✓ {target.label} 삭제")
+    typer.echo("\n프로그램까지 지우려면: uv tool uninstall snaky")
 
 
 @app.command()
