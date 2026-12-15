@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
@@ -11,9 +12,11 @@ import openai
 import pytest
 from sqlalchemy import select
 
+from snaky.core.items import upsert_item
 from snaky.core.llm import FakeLLM
 from snaky.core.tables import DIM, chunks
-from snaky.search.indexer import Indexer, index_loop
+from snaky.core.types import Kind, SourceItemIn
+from snaky.search.indexer import Indexer, index_loop, stored_dim
 from snaky.search.searcher import Searcher
 
 NAN = "failed to encode response: json: unsupported value: NaN"
@@ -120,3 +123,83 @@ async def test_search_falls_back_to_keywords_when_embedding_is_down(db: Any) -> 
     hits = await Searcher(db.engine, llm).search("demo", "배포 일정", scope="wiki", limit=5)
 
     assert [hit.ref for hit in hits] == ["topics/a"]
+
+
+class Pages:
+    def list_pages(self) -> list[str]:
+        return ["topics/a"]
+
+    def read(self, path: str) -> str | None:
+        return "위키 본문"
+
+
+async def add_item(db: Any, content: str) -> int:
+    now = datetime(2026, 12, 15, tzinfo=UTC)
+    item, _ = await upsert_item(
+        db,
+        SourceItemIn(
+            space="demo",
+            source="notion",
+            kind=Kind.PAGE,
+            external_id="page-1",
+            url="https://notion.test/1",
+            author="alice",
+            created_at=now,
+            updated_at=now,
+            title="제목",
+            content=content,
+        ),
+    )
+    await db.commit()
+    return item.id
+
+
+async def test_reindex_replaces_everything_with_latest_versions(db: Any) -> None:
+    await add_item(db, "옛 내용")
+    latest = await add_item(db, "새 내용")
+    llm = FlakyLLM()
+    indexer = Indexer(db.engine, llm)
+    await indexer.index_page("demo", "topics/gone", "지워진 페이지")
+    seen: list[tuple[int, int]] = []
+
+    result = await indexer.reindex({"demo": Pages()}, DIM, lambda *step: seen.append(step))
+
+    assert result == (2, 0)
+    assert seen == [(0, 2), (2, 2)]
+    rows = await db.execute(select(chunks.c.owner_ref, chunks.c.text).order_by(chunks.c.id))
+    assert rows.all() == [(f"s{latest}", "제목\n\n새 내용"), ("topics/a", "위키 본문")]
+    assert await filled(db) == [True, True]
+
+
+async def test_reindex_keeps_old_index_when_server_is_down(db: Any) -> None:
+    llm = FlakyLLM()
+    indexer = Indexer(db.engine, llm)
+    await indexer.index_page("demo", "topics/old", "기존 색인")
+    llm.down = True
+
+    with pytest.raises(openai.APIConnectionError):
+        await indexer.reindex({"demo": Pages()}, DIM)
+
+    assert await filled(db) == [True]
+
+
+async def test_reindex_changes_vector_length(db: Any) -> None:
+    async def size() -> int:
+        found = await stored_dim(db)
+        await db.rollback()
+        return found
+
+    other = FakeLLM(replies=[], dim=8)
+    chunks.c.embedding.type.dim = 8  # pyright: ignore[reportAttributeAccessIssue]
+    try:
+        assert await Indexer(db.engine, other).reindex({"demo": Pages()}, 8) == (1, 0)
+        assert await size() == 8
+        hits = await Searcher(db.engine, other).search("demo", "본문", limit=5)
+        assert [hit.ref for hit in hits] == ["topics/a"]
+    finally:
+        chunks.c.embedding.type.dim = DIM  # pyright: ignore[reportAttributeAccessIssue]
+        await Indexer(db.engine, FlakyLLM()).reindex({}, DIM)
+    assert await size() == DIM
+
+    with pytest.raises(ValueError, match="2000"):
+        await Indexer(db.engine, other).reindex({}, 2560)

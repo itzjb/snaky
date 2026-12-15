@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable, Mapping
 from typing import Protocol
 
 from openai import APIStatusError
-from sqlalchemy import delete, insert, select, update
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from snaky.core.items import get_items
 from snaky.core.llm import EMBED_ERRORS, LLM, LLMOutputError
 from snaky.core.tables import chunks, items
 from snaky.core.types import SourceItem
@@ -17,6 +19,10 @@ logger = logging.getLogger(__name__)
 
 FILL_BATCH = 32
 PROBE_TEXT = "snaky"
+READ_BATCH = 500
+# pgvector의 hnsw 색인이 받는 가장 긴 벡터
+MAX_DIM = 2000
+VECTOR_INDEX = "ix_chunks_embedding_hnsw"
 
 
 def _refused(exc: Exception) -> bool:
@@ -28,6 +34,23 @@ def _refused(exc: Exception) -> bool:
 
 def _reason(exc: Exception) -> str:
     return " ".join(str(exc).split())[:200] or type(exc).__name__
+
+
+async def stored_dim(conn: AsyncConnection) -> int:
+    """DB의 벡터 열이 받는 길이."""
+    return int(
+        await conn.scalar(
+            text(
+                "SELECT atttypmod FROM pg_attribute"
+                " WHERE attrelid = 'chunks'::regclass AND attname = 'embedding'"
+            )
+        )
+        or 0
+    )
+
+
+def _item_texts(item: SourceItem) -> list[str]:
+    return chunk_text(f"{item.title}\n\n{item.content}" if item.title else item.content)
 
 
 class WikiPages(Protocol):
@@ -102,8 +125,7 @@ class Indexer:
 
     async def index_item(self, item: SourceItem) -> None:
         """원본 항목의 청크를 같은 항목 모든 버전 기준으로 교체한다."""
-        text = f"{item.title}\n\n{item.content}" if item.title else item.content
-        texts = chunk_text(text)
+        texts = _item_texts(item)
         embeddings = await self._embed(texts)
         owner_ref = f"s{item.id}"
 
@@ -169,6 +191,74 @@ class Indexer:
             text = repo.read(path)
             if text is not None:
                 await self.index_page(space, path, text)
+
+    async def reindex(
+        self,
+        wikis: Mapping[str, WikiPages],
+        dim: int,
+        report: Callable[[int, int], None] = lambda done, total: None,
+    ) -> tuple[int, int]:
+        """색인을 모두 새로 만들고 (전체 청크 수, 임베딩하지 못한 수)를 준다.
+
+        중간에 멈춰도 낱말 검색은 되고, 남은 임베딩은 서버가 이어서 채운다.
+        """
+        if dim > MAX_DIM:
+            raise ValueError(
+                f"벡터 길이 {dim}은 쓸 수 없습니다. {MAX_DIM} 이하인 임베딩 모델을 고르세요."
+            )
+        # 지우기 전에 서버와 벡터 길이를 확인한다
+        await self._llm.embed([PROBE_TEXT])
+        total = await self._rechunk(wikis, dim)
+        self._skipped.clear()
+        done = 0
+        report(done, total)
+        while handled := await self.fill_missing():
+            done += handled
+            report(done, total)
+        return total, len(self._skipped)
+
+    async def _rechunk(self, wikis: Mapping[str, WikiPages], dim: int) -> int:
+        """한 트랜잭션에서 청크를 새로 나눠 넣는다. 실패하면 이전 색인이 그대로 남는다."""
+        total = 0
+        async with self._engine.begin() as conn:
+            await conn.execute(text("TRUNCATE chunks"))
+            if await stored_dim(conn) != dim:
+                await conn.execute(text(f"DROP INDEX IF EXISTS {VECTOR_INDEX}"))
+                await conn.execute(
+                    text(f"ALTER TABLE chunks ALTER COLUMN embedding TYPE vector({int(dim)})")
+                )
+                await conn.execute(
+                    text(
+                        f"CREATE INDEX {VECTOR_INDEX} ON chunks"
+                        " USING hnsw (embedding vector_cosine_ops)"
+                    )
+                )
+            versions = await conn.execute(
+                select(items.c.space, items.c.source, items.c.external_id, items.c.id).order_by(
+                    items.c.version
+                )
+            )
+            # 같은 항목은 뒤에 오는 새 버전이 덮어쓴다
+            ids = sorted({tuple(key): item_id for *key, item_id in versions}.values())
+            for start in range(0, len(ids), READ_BATCH):
+                rows: list[dict[str, object]] = []
+                for item in await get_items(conn, ids[start : start + READ_BATCH]):
+                    texts = _item_texts(item)
+                    rows += self._rows(
+                        item.space, "item", f"s{item.id}", texts, [None] * len(texts)
+                    )
+                if rows:
+                    await conn.execute(insert(chunks), rows)
+                total += len(rows)
+            for space, repo in wikis.items():
+                rows = []
+                for path in repo.list_pages():
+                    texts = chunk_text(repo.read(path) or "")
+                    rows += self._rows(space, "page", path, texts, [None] * len(texts))
+                if rows:
+                    await conn.execute(insert(chunks), rows)
+                total += len(rows)
+        return total
 
     async def fill_missing(self) -> int:
         """임베딩이 빈 청크를 한 묶음 채우고 처리한 수를 준다. 남은 게 없으면 0."""

@@ -346,6 +346,7 @@ def test_serve_prepares_database_and_runs_supervisor(
         "upgrade_database",
         lambda url: events.append(("upgrade", url)),
     )
+    monkeypatch.setattr(cli, "_check_vectors", lambda _settings: events.append("vectors"))
     monkeypatch.setattr(
         cli,
         "ensure_mcp_port_available",
@@ -364,6 +365,7 @@ def test_serve_prepares_database_and_runs_supervisor(
         "logging",
         ("postgres", 5434, "pw-secret"),
         ("upgrade", settings.database_url),
+        "vectors",
         ("port", "0.0.0.0", 8766),
         ("serve_all", settings),
     ]
@@ -405,6 +407,7 @@ def test_serve_skips_docker_for_external_database(
     monkeypatch.setattr(
         cli, "upgrade_database", lambda url: events.append(("upgrade", url))
     )
+    monkeypatch.setattr(cli, "_check_vectors", lambda _settings: None)
     monkeypatch.setattr(
         cli,
         "ensure_mcp_port_available",
@@ -434,6 +437,7 @@ def test_serve_reports_startup_error_and_exits_1(
     monkeypatch.setattr(cli, "configure_logging", lambda only_space=None: None)
     monkeypatch.setattr(cli, "ensure_postgres", lambda port, password: None)
     monkeypatch.setattr(cli, "upgrade_database", lambda url: None)
+    monkeypatch.setattr(cli, "_check_vectors", lambda _settings: None)
 
     def busy_port(host: str, port: int) -> None:
         raise RuntimeError("MCP 포트를 사용할 수 없다: 0.0.0.0:8765")
@@ -505,3 +509,22 @@ def test_chat_needs_terminal() -> None:
 
     assert result.exit_code == 1
     assert "터미널" in result.output
+
+
+@pytest.mark.parametrize("command", [["reindex"]])
+def test_rebuilding_commands_refuse_while_server_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
+) -> None:
+    async def serving(_settings: Settings) -> SimpleNamespace:
+        return SimpleNamespace(ok=True)
+
+    monkeypatch.setattr(cli, "load_settings", lambda: _make_settings(tmp_path))
+    monkeypatch.setattr(cli, "check_mcp", serving)
+    monkeypatch.setattr(
+        cli, "_prepare_database", lambda _settings: pytest.fail("DB를 건드리면 안 된다")
+    )
+
+    result = runner.invoke(app, command)
+
+    assert result.exit_code == 1
+    assert "켜져 있습니다" in result.output

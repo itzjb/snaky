@@ -313,6 +313,7 @@ def _start_chat() -> None:
     configure_logging()
     try:
         _prepare_database(settings)
+        _check_vectors(settings)
         asyncio.run(run_chat(settings))
     except (KeyboardInterrupt, ClickAbort):
         return
@@ -364,6 +365,7 @@ def _start_server() -> None:
     )
     try:
         _prepare_database(settings)
+        _check_vectors(settings)
         ensure_mcp_port_available(settings.mcp.host, settings.mcp.port)
         if settings.mcp.tunnel == "ngrok":
             progress.update("ngrok", "팀 주소를 여는 중")
@@ -407,6 +409,77 @@ def status() -> None:
         typer.echo(f"{item.label}: {item.value}")
 
 
+def _exit_if_serving(settings: Settings) -> None:
+    if asyncio.run(check_mcp(settings)).ok:
+        typer.echo("snaky 서버가 켜져 있습니다. Ctrl+C로 끈 뒤 다시 실행하세요.", err=True)
+        raise typer.Exit(1)
+
+
+def _check_vectors(settings: Settings) -> None:
+    """모델을 바꿔 벡터 길이가 달라졌으면 저장할 때마다 실패하므로 켜기 전에 알린다."""
+    from snaky.search.indexer import stored_dim
+
+    async def read() -> int:
+        engine = make_engine(settings.database_url)
+        try:
+            async with engine.connect() as conn:
+                return await stored_dim(conn)
+        finally:
+            await engine.dispose()
+
+    stored = asyncio.run(read())
+    if stored != settings.embeddings.dim:
+        raise RuntimeError(
+            f"임베딩 모델의 벡터 길이가 바뀌었습니다 ({stored} → {settings.embeddings.dim}). "
+            "`snaky reindex`를 먼저 실행하세요."
+        )
+
+
+@app.command()
+def reindex() -> None:
+    """기록과 위키를 다시 나누고 임베딩한다. 임베딩 모델을 바꾼 뒤에도 쓴다."""
+    settings = _load_settings_or_exit()
+    _exit_if_serving(settings)
+
+    from snaky.core.llm import LLMClient
+    from snaky.search.indexer import Indexer
+    from snaky.wiki.repo import WikiRepo
+
+    async def run() -> tuple[int, int]:
+        engine = make_engine(settings.database_url)
+        llm = LLMClient(settings.llm, settings.embeddings)
+        wikis = {path.name: WikiRepo(path) for path in cleanup.find_wikis(settings.wiki_root)}
+        try:
+            return await Indexer(engine, llm).reindex(
+                wikis,
+                settings.embeddings.dim,
+                lambda done, total: progress.update("검색", "임베딩하는 중", done, total),
+            )
+        finally:
+            progress.clear("검색")
+            await llm.aclose()
+            await engine.dispose()
+
+    configure_logging()
+    typer.echo(f"{settings.embeddings.model}로 다시 색인합니다.")
+    try:
+        _prepare_database(settings)
+        total, skipped = asyncio.run(run())
+    except (KeyboardInterrupt, ClickAbort):
+        typer.echo("멈췄습니다. 남은 임베딩은 서버를 켜면 이어서 채웁니다.")
+        raise typer.Exit(1) from None
+    except Exception as exc:
+        typer.echo(f"다시 색인하지 못했습니다: {exc}", err=True)
+        typer.echo(
+            "힌트: 임베딩 서버가 켜져 있는지 `snaky doctor`로 확인한 뒤 다시 실행하세요.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+    typer.echo(f"✓ 조각 {total:,}개를 다시 색인했습니다")
+    if skipped:
+        typer.echo(f"! {skipped:,}개는 임베딩하지 못해 낱말 검색에만 나옵니다")
+
+
 @app.command()
 def delete() -> None:
     """snaky가 이 컴퓨터에 만든 DB·위키·설정을 모두 지운다."""
@@ -417,9 +490,8 @@ def delete() -> None:
         settings = load_settings()
     except Exception:  # noqa: BLE001 — 설정이 깨졌어도 지울 수 있어야 한다
         settings = None
-    if settings is not None and asyncio.run(check_mcp(settings)).ok:
-        typer.echo("snaky 서버가 켜져 있습니다. Ctrl+C로 끈 뒤 다시 실행하세요.", err=True)
-        raise typer.Exit(1)
+    if settings is not None:
+        _exit_if_serving(settings)
     try:
         plan = cleanup.make_plan(settings)
     except Exception as exc:
