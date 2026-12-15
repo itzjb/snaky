@@ -33,6 +33,8 @@ COMPACT_LOGO = """\
 """
 WIDTH = 77
 COMPACT_WIDTH = 51
+# 작은 로고 아래에 서버 안내와 진행 표시까지 보이는 높이
+SERVER_ROWS = 38
 # 큰 로고와 명령 상자 아래에 메뉴까지 보이는 높이
 FULL_ROWS = 30
 TOP, BOTTOM = (200, 245, 120), (46, 140, 78)
@@ -111,8 +113,10 @@ def render(
     return "\n".join(lines) + "\n"
 
 
-def open_screen(version: str = "") -> None:
+def open_screen(version: str = "", *, server: bool = False) -> None:
     """화면을 비우고 맨 위에 로고를 띄운다. 터미널이 아니면 아무것도 하지 않는다.
+
+    서버 화면은 안내와 로그가 주인공이라 작은 로고만, 창이 낮으면 로고 없이 시작한다.
 
     보이던 내용은 지우지 않고 스크롤 위로 밀어 올려, 올려 보면 그대로 남아 있다.
     """
@@ -120,6 +124,9 @@ def open_screen(version: str = "") -> None:
         return
     size = shutil.get_terminal_size()
     push_up = f"\x1b[{size.lines};1H" + "\n" * size.lines
-    logo = render(version, size.columns, size.lines, color="NO_COLOR" not in os.environ)
-    sys.stdout.write(f"{push_up}\x1b[H\x1b[J{logo}\n")
+    logo = ""
+    if not server or size.lines >= SERVER_ROWS:
+        rows = 0 if server else size.lines
+        logo = render(version, size.columns, rows, color="NO_COLOR" not in os.environ) + "\n"
+    sys.stdout.write(f"{push_up}\x1b[H\x1b[J{logo}")
     sys.stdout.flush()

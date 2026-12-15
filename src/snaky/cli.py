@@ -285,7 +285,6 @@ def setup(
 @app.command()
 def serve() -> None:
     """worker·MCP·Discord 봇을 함께 실행한다."""
-    open_screen(_version())
     _start_server()
 
 
@@ -358,6 +357,7 @@ def _access(settings: Settings) -> Access | None:
 
 def _start_server() -> None:
     settings = _load_settings_or_exit()
+    open_screen(_version(), server=True)
     configure_logging(
         only_space=next(iter(settings.spaces)) if len(settings.spaces) == 1 else None
     )

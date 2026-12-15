@@ -49,3 +49,18 @@ def test_open_screen_keeps_history_and_starts_at_top(
 def test_open_screen_is_silent_without_tty(capsys: pytest.CaptureFixture[str]) -> None:
     banner.open_screen("0.1.0")
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("rows", "logo"), [(50, True), (24, False)])
+def test_server_screen_starts_clean(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], rows: int, logo: bool
+) -> None:
+    monkeypatch.setattr(banner.sys.stdout, "isatty", lambda: True, raising=False)
+    size = os.terminal_size((100, rows))
+    monkeypatch.setattr(banner.shutil, "get_terminal_size", lambda: size)
+    monkeypatch.setenv("NO_COLOR", "1")
+    banner.open_screen("0.1.0", server=True)
+    cleared, shown = capsys.readouterr().out.split("\x1b[H\x1b[J")
+    assert cleared.count("\n") == rows
+    assert (banner.COMPACT_LOGO.splitlines()[0] in shown) is logo
+    assert "snaky setup" not in shown
