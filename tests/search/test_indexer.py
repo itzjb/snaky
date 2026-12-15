@@ -110,3 +110,13 @@ async def test_server_fault_is_retried_until_it_recovers(
 
     assert caplog.text.count("색인을 미룹니다") == 1
     assert "번째 부분" not in caplog.text
+
+
+async def test_search_falls_back_to_keywords_when_embedding_is_down(db: Any) -> None:
+    llm = FlakyLLM()
+    await Indexer(db.engine, llm).index_page("demo", "topics/a", "배포 일정 정리")
+    llm.down = True
+
+    hits = await Searcher(db.engine, llm).search("demo", "배포 일정", scope="wiki", limit=5)
+
+    assert [hit.ref for hit in hits] == ["topics/a"]

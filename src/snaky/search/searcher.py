@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Sequence
 from datetime import date
@@ -10,8 +11,10 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
-from snaky.core.llm import LLM
+from snaky.core.llm import EMBED_ERRORS, LLM
 from snaky.core.tables import chunks, items
+
+logger = logging.getLogger(__name__)
 
 Scope = Literal["wiki", "sources", "all"]
 OwnerKey = tuple[str, str]
@@ -131,7 +134,11 @@ class Searcher:
         query: str,
         owner_types: tuple[str, ...],
     ) -> list[RowMapping]:
-        vectors = await self._llm.embed([query])
+        try:
+            vectors = await self._llm.embed([query])
+        except EMBED_ERRORS as exc:
+            logger.warning("질문을 임베딩하지 못해 낱말로만 찾습니다: %s", str(exc)[:200])
+            return []
         distance = chunks.c.embedding.cosine_distance(vectors[0])
         result = await conn.execute(
             select(
