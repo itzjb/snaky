@@ -148,6 +148,7 @@ async def run_bot_path(
                     cited_ids=[item.id for item in result.citations],
                     confident=result.known,
                     seconds=seconds,
+                    timings=result.timings,
                 )
             )
     finally:
@@ -197,6 +198,18 @@ def write_report(report: Report, meta: dict, out_dir: Path) -> Path:
         lines.append(
             f"| {label} | {value} | {threshold} | {_format_judgement(passed[key])} |"
         )
+
+    timing_medians = report.timing_medians or {}
+    lines += [
+        "",
+        "## 응답 시간 분해",
+        "",
+        "| 단계 | 중앙값 |",
+        "|---|---|",
+    ]
+    for key in ("search", "llm", "other"):
+        value = _format_value("median_seconds", timing_medians.get(key))
+        lines.append(f"| {key} | {value} |")
 
     lines += [
         "",
