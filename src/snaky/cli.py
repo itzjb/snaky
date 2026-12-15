@@ -9,6 +9,7 @@ from pathlib import Path
 import typer
 from click.exceptions import Abort as ClickAbort
 
+from snaky.banner import open_screen
 from snaky.config import Settings, load_settings, resolve_config_path
 from snaky.core.db import make_engine
 from snaky.core.doctor import run_doctor
@@ -166,6 +167,7 @@ def _root(
     if not _stdin_is_tty():
         typer.echo("snaky 설정이 없습니다. `snaky setup`을 실행하세요.", err=True)
         raise typer.Exit(1)
+    open_screen(_version())
     typer.echo("snaky 설정이 필요합니다. setup을 시작합니다.")
     _run_setup()
 
@@ -173,12 +175,14 @@ def _root(
 @app.command()
 def setup() -> None:
     """대화형 setup 마법사로 설정을 만들거나 다시 설정한다."""
+    open_screen(_version())
     _run_setup()
 
 
 @app.command()
 def serve() -> None:
     """worker·MCP·Discord 봇을 함께 실행한다."""
+    open_screen(_version())
     settings = _load_settings_or_exit()
     configure_logging()
     try:
