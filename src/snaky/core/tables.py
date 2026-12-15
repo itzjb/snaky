@@ -159,6 +159,28 @@ wiki_changes = Table(
     CheckConstraint("kind IN ('ingest', 'rollback')", name="ck_wiki_changes_kind"),
 )
 
+mcp_access = Table(
+    "mcp_access",
+    metadata,
+    Column("space", Text, primary_key=True),
+    Column("code", Text, nullable=False),
+    Column("url", Text, nullable=False, server_default=text("''")),
+)
+
+mcp_members = Table(
+    "mcp_members",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("space", Text, nullable=False),
+    Column("name", Text, nullable=False),
+    Column("client_id", Text, nullable=False),
+    Column("client", JSONB, nullable=False),
+    Column("token_hash", Text, nullable=False, unique=True),
+    Column("connected_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("seen_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    UniqueConstraint("space", "client_id", name="uq_mcp_members_client"),
+)
+
 
 def use_embedding_dim(dim: int) -> None:
     """설정의 임베딩 차원을 벡터 열에 반영한다. 엔진을 만들기 전에 부른다.

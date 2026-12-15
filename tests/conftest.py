@@ -69,7 +69,8 @@ async def db(migrated_schema: str) -> AsyncIterator[AsyncConnection]:
         async with engine.connect() as conn:
             await conn.execute(
                 text(
-                    "TRUNCATE items, chunks, cursors, episodes, jobs, wiki_changes RESTART IDENTITY"
+                    "TRUNCATE items, chunks, cursors, episodes, jobs, wiki_changes,"
+                    " mcp_access, mcp_members RESTART IDENTITY"
                 )
             )
             await conn.commit()

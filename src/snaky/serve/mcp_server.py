@@ -10,8 +10,14 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import uvicorn
+from mcp.server.auth.settings import (
+    AuthSettings,
+    ClientRegistrationOptions,
+    RevocationOptions,
+)
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from pydantic import AnyHttpUrl
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -23,7 +29,8 @@ from snaky.core.tables import wiki_changes
 from snaky.core.types import SourceItem
 from snaky.search.searcher import Scope, Searcher
 from snaky.serve.auth import ASGIApp, BearerAuthMiddleware
-from snaky.serve.share import ANY_HOST, LOCAL_HOSTS
+from snaky.serve.share import ANY_HOST, LOCAL_HOSTS, uses_code
+from snaky.serve.signin import PAGE_PATH, TeamSignIn
 from snaky.wiki.repo import WikiRepo
 
 INSTRUCTIONS = """권장 사용 순서
@@ -86,17 +93,34 @@ def _allowed_addresses(settings: Settings) -> TransportSecuritySettings:
     return TransportSecuritySettings(allowed_hosts=allowed, allowed_origins=origins)
 
 
-def build_server(settings: Settings, engine: AsyncEngine, llm: LLM) -> FastMCP:
-    """설정·DB·LLM 으로 MCP 서버와 도구 5개를 만든다."""
+def build_server(
+    settings: Settings, engine: AsyncEngine, llm: LLM, signin: TeamSignIn | None = None
+) -> FastMCP:
+    """설정·DB·LLM 으로 MCP 서버와 도구 5개를 만든다. signin을 주면 코드 로그인을 붙인다."""
     space = settings.mcp.space
     repo = WikiRepo(settings.wiki_root / space)
     searcher = Searcher(engine, llm)
 
+    auth: AuthSettings | None = None
+    if signin is not None:
+        base = settings.mcp.public_url
+        auth = AuthSettings(
+            issuer_url=AnyHttpUrl(base),
+            resource_server_url=AnyHttpUrl(f"{base}/mcp"),
+            client_registration_options=ClientRegistrationOptions(enabled=True),
+            revocation_options=RevocationOptions(enabled=True),
+            # 토큰은 이 서버가 만들고 DB에서 확인하므로 대상 주소를 따로 보지 않는다
+            validate_token_resource=False,
+        )
     server = FastMCP(
         "snaky",
         instructions=INSTRUCTIONS,
+        auth=auth,
+        auth_server_provider=signin,
         transport_security=_allowed_addresses(settings),
     )
+    if signin is not None:
+        server.custom_route(PAGE_PATH, methods=["GET", "POST"])(signin.page)
 
     @server.tool()
     async def search(query: str, scope: str = "all", limit: int = 10) -> list[dict[str, Any]]:
@@ -190,7 +214,14 @@ def build_server(settings: Settings, engine: AsyncEngine, llm: LLM) -> FastMCP:
 
 
 def _build_http_app(settings: Settings, engine: AsyncEngine, llm: LLM) -> ASGIApp:
-    """Streamable HTTP 앱에 Bearer 토큰 인증을 붙여 만든다."""
+    """Streamable HTTP 앱에 인증을 붙여 만든다.
+
+    팀 주소가 브라우저 로그인을 지원하면 팀 코드로, 아니면 공용 토큰으로 확인한다.
+    """
+    url = settings.mcp.public_url
+    if url and uses_code(url):
+        signin = TeamSignIn(engine, settings.mcp.space, url, settings.mcp_token)
+        return build_server(settings, engine, llm, signin).streamable_http_app()
     server = build_server(settings, engine, llm)
     return BearerAuthMiddleware(server.streamable_http_app(), settings.mcp_token)
 
