@@ -56,6 +56,21 @@ class WikiRepo:
 
         template = resources.files("snaky.wiki") / "templates" / "SCHEMA.md"
         self.write("SCHEMA", template.read_text(encoding="utf-8"))
+        self._write_blank()
+        self.commit("init: 위키 저장소 생성")
+
+    def clear_pages(self) -> None:
+        """페이지와 목차·변경 기록을 처음 상태로 비운다. 작성 규칙(SCHEMA)은 남긴다."""
+        for path in self.list_pages():
+            file = self._file(path)
+            file.unlink()
+            for folder in file.parents:
+                if folder == self.root or any(folder.iterdir()):
+                    break
+                folder.rmdir()
+        self._write_blank()
+
+    def _write_blank(self) -> None:
         self.write("index", "# 목차\n")
         self.write("log", "# 변경 기록\n")
 
@@ -69,7 +84,6 @@ class WikiRepo:
             body="",
         )
         self.write("overview", render_page(overview))
-        self.commit("init: 위키 저장소 생성")
 
     def read(self, path: str) -> str | None:
         """페이지 텍스트를 읽는다. 파일이 없으면 None."""

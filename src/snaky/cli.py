@@ -643,3 +643,62 @@ def wiki_rollback(
         typer.echo(str(exc), err=True)
         raise typer.Exit(1) from exc
     typer.echo(f"되돌리기 완료: {result.head} (재대기열 {result.requeued}개)")
+
+
+@wiki_app.command("rebuild")
+def wiki_rebuild(
+    space: str | None = typer.Argument(None, help="대상 space. 비우면 기본 space"),
+) -> None:
+    """위키를 비우고 모아 둔 기록 전부로 다시 쓴다. LLM 비용이 든다."""
+    settings = _load_settings_or_exit()
+    _exit_if_serving(settings)
+    name = space or settings.mcp.space
+
+    from snaky.wiki.rebuild import RebuildResult, WikiBusyError, count_records, rebuild
+    from snaky.wiki.repo import WikiRepo
+
+    repo = WikiRepo(settings.wiki_root / name)
+
+    async def count() -> int:
+        engine = make_engine(settings.database_url)
+        try:
+            return await count_records(engine, name)
+        finally:
+            await engine.dispose()
+
+    async def run() -> RebuildResult:
+        engine = make_engine(settings.database_url)
+        try:
+            return await rebuild(engine, repo, name)
+        finally:
+            await engine.dispose()
+
+    try:
+        _prepare_database(settings)
+        records = asyncio.run(count())
+    except Exception as exc:
+        typer.echo(f"기록을 확인하지 못했습니다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if not records:
+        typer.echo(f"'{name}'에 정리할 기록이 없어 위키를 그대로 두었습니다.")
+        return
+    pages = len(repo.list_pages()) if repo.root.is_dir() else 0
+    typer.echo(f"위키 '{name}'의 페이지 {pages:,}개를 비우고 기록 {records:,}건으로 다시 씁니다.")
+    typer.echo("LLM 비용이 듭니다. 다 쓸 때까지 위키 내용이 비어 보일 수 있습니다.")
+    try:
+        agreed = typer.confirm("계속할까요?", default=False)
+    except (KeyboardInterrupt, ClickAbort, typer.Abort):
+        agreed = False
+    if not agreed:
+        typer.echo("아무것도 바꾸지 않았습니다.")
+        return
+    try:
+        result = asyncio.run(run())
+    except WikiBusyError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    except Exception as exc:
+        typer.echo(f"위키를 비우지 못해 이전 상태로 되돌렸습니다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"✓ 기록 {result.requeued:,}건을 대기열에 넣었습니다. `snaky`로 서버를 켜면 씁니다")
+    typer.echo(f"  이전 위키는 git 기록에 있습니다: {repo.root} ({result.previous[:7]})")

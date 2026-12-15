@@ -511,7 +511,7 @@ def test_chat_needs_terminal() -> None:
     assert "터미널" in result.output
 
 
-@pytest.mark.parametrize("command", [["reindex"]])
+@pytest.mark.parametrize("command", [["reindex"], ["wiki", "rebuild"]])
 def test_rebuilding_commands_refuse_while_server_runs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: list[str]
 ) -> None:
