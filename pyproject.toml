@@ -9,6 +9,7 @@ dependencies = [
     "httpx>=0.29.0",
     "jinja2>=3.1.6",
     "mcp>=1,<2",
+    "notion-client>=3.1.0",
     "openai>=1.55,<3",
     "pgvector>=0.5.1",
     "psycopg[binary]>=3.2",

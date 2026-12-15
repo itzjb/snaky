@@ -273,6 +273,7 @@ async def test_run_worker_starts_all_loops_and_stops(
         return loop
 
     monkeypatch.setattr("snaky.wiki.worker.github_loop", fake("github"))
+    monkeypatch.setattr("snaky.wiki.worker.notion_loop", fake("notion"))
     monkeypatch.setattr("snaky.wiki.worker.promote_loop", fake("promote"))
     monkeypatch.setattr("snaky.wiki.worker.consume_loop", fake("consume"))
 
@@ -290,9 +291,9 @@ async def test_run_worker_starts_all_loops_and_stops(
     task = asyncio.create_task(run_worker(settings, stop))
     try:
         deadline = asyncio.get_running_loop().time() + 2
-        while len(started) < 3 and asyncio.get_running_loop().time() < deadline:
+        while len(started) < 4 and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.01)
-        assert set(started) == {"github", "promote", "consume"}
+        assert set(started) == {"github", "notion", "promote", "consume"}
     finally:
         stop.set()
         await asyncio.wait_for(task, timeout=2)
