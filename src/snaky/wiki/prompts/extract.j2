@@ -24,6 +24,10 @@
 [s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
 {% if item.title %}{{ item.title }}
 {% endif %}{{ item.content }}
+{% if item.diff %}
+이전 버전과의 차이:
+{{ item.diff }}
+{% endif %}
 {% endfor %}
 
 ## 출력 규칙
