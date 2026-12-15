@@ -8,7 +8,7 @@ import respx
 from pydantic import BaseModel
 
 from snaky.config import EmbeddingConfig, EndpointConfig
-from snaky.core.llm import FakeLLM, LLMClient, LLMOutputError
+from snaky.core.llm import FakeLLM, LLMClient, LLMOutputError, _extract_json
 
 pytestmark = pytest.mark.asyncio
 
@@ -153,3 +153,16 @@ async def test_fake_llm_uses_callable_reply():
     fake = FakeLLM(replies=reply)
 
     assert await fake.chat_json("system", "user", Answer) == Answer(a=2)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"content": "예시\\n```json\\n{\\"a\\": 1}\\n```\\n끝"}',
+        '```json\n{"content": "예시\\n```json\\n{\\"a\\": 1}\\n```\\n끝"}\n```\n{참고}',
+        '{"content": "예시\n```json\n{\\"a\\": 1}\n```\n끝"}',
+    ],
+)
+async def test_extract_json_keeps_code_blocks_inside_content(text: str) -> None:
+    content = json.loads(_extract_json(text))["content"]
+    assert content == '예시\n```json\n{"a": 1}\n```\n끝'

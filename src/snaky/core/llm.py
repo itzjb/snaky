@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import random
-import re
 from collections.abc import Callable
 from typing import Protocol, TypeVar
 
@@ -32,17 +32,16 @@ class LLM(Protocol):
 
 
 def _extract_json(text: str) -> str:
-    """응답에서 JSON 객체 부분만 꺼낸다.
+    """응답에서 첫 JSON 객체를 꺼낸다. 앞뒤 설명과 코드펜스는 무시한다.
 
-    코드펜스가 있으면 그 안쪽을, 없으면 첫 `{`부터 마지막 `}`까지 쓴다.
+    위키 본문에는 ``` 블록이나 이스케이프하지 않은 줄바꿈이 섞여 오므로, 펜스를
+    찾아 자르지 않고 `{`부터 객체가 끝나는 곳까지 실제로 해석한다.
     """
-    fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
-    candidate = fenced.group(1) if fenced else text
-    start = candidate.find("{")
-    end = candidate.rfind("}")
-    if start == -1 or end == -1 or end < start:
+    start = text.find("{")
+    if start == -1:
         raise ValueError("응답에서 JSON 객체를 찾지 못했다")
-    return candidate[start : end + 1]
+    value, _ = json.JSONDecoder(strict=False).raw_decode(text, start)
+    return json.dumps(value, ensure_ascii=False)
 
 
 class LLMClient(LLM):
