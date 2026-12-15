@@ -1,0 +1,112 @@
+"""임베딩이 실패해도 저장은 끝나고 색인만 미뤄지는지 확인한다."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import httpx
+import openai
+import pytest
+from sqlalchemy import select
+
+from snaky.core.llm import FakeLLM
+from snaky.core.tables import DIM, chunks
+from snaky.search.indexer import Indexer, index_loop
+from snaky.search.searcher import Searcher
+
+NAN = "failed to encode response: json: unsupported value: NaN"
+
+
+class FlakyLLM(FakeLLM):
+    """`독`이 든 글은 Ollama처럼 500으로 거절하고, down이면 연결이 끊긴다."""
+
+    def __init__(self) -> None:
+        super().__init__(replies=[], dim=DIM)
+        self.down = False
+        self.broken = False
+        self.requests = 0
+
+    async def embed(self, texts: list[str]) -> list[list[float]]:
+        self.requests += 1
+        request = httpx.Request("POST", "http://llm.test/v1/embeddings")
+        if self.down:
+            raise openai.APIConnectionError(request=request)
+        if self.broken or any("독" in text for text in texts):
+            raise openai.InternalServerError(
+                NAN, response=httpx.Response(500, request=request), body=None
+            )
+        return await super().embed(texts)
+
+
+def page_text(*words: str) -> str:
+    return "\n\n".join(f"{word} " + "가" * 1100 for word in words)
+
+
+async def filled(db: Any) -> list[bool]:
+    rows = await db.execute(
+        select(chunks.c.embedding.is_not(None)).order_by(chunks.c.owner_ref, chunks.c.ord)
+    )
+    found = list(rows.scalars())
+    await db.rollback()
+    return found
+
+
+async def test_one_bad_chunk_leaves_the_rest_searchable(
+    db: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    llm = FlakyLLM()
+    indexer = Indexer(db.engine, llm)
+
+    await indexer.index_page("demo", "topics/a", page_text("하나", "독약", "셋", "넷"))
+
+    states = await filled(db)
+    assert states.count(False) >= 1 and states.count(True) >= 2
+    hits = await Searcher(db.engine, llm).search("demo", "셋", scope="wiki", limit=5)
+    assert [hit.ref for hit in hits] == ["topics/a"]
+
+    with caplog.at_level(logging.WARNING):
+        assert await indexer.fill_missing() == states.count(False)
+    assert "위키 페이지 topics/a의 2번째 부분" in caplog.text
+    assert "NaN" in caplog.text
+    assert "가가가" not in caplog.text
+    assert await indexer.fill_missing() == 0, "거절된 청크를 계속 다시 보내지 않는다"
+
+
+async def test_bad_chunk_is_found_by_keyword(db: Any) -> None:
+    llm = FlakyLLM()
+    await Indexer(db.engine, llm).index_page("demo", "topics/a", "독약 보관 규칙")
+
+    hits = await Searcher(db.engine, llm).search("demo", "보관", scope="wiki", limit=5)
+
+    assert [hit.ref for hit in hits] == ["topics/a"]
+
+
+@pytest.mark.parametrize("fault", ["down", "broken"])
+async def test_server_fault_is_retried_until_it_recovers(
+    db: Any, caplog: pytest.LogCaptureFixture, fault: str
+) -> None:
+    llm = FlakyLLM()
+    setattr(llm, fault, True)
+    indexer = Indexer(db.engine, llm)
+    await indexer.index_page("demo", "topics/a", page_text("하나", "둘"))
+    assert not any(await filled(db))
+
+    stop = asyncio.Event()
+    with caplog.at_level(logging.INFO):
+        task = asyncio.create_task(index_loop(indexer, stop, every=0.01))
+        before = llm.requests
+        while llm.requests < before + 8:
+            await asyncio.sleep(0.01)
+        setattr(llm, fault, False)
+        async with asyncio.timeout(5):
+            while not all(await filled(db)):
+                await asyncio.sleep(0.01)
+            while "마쳤습니다" not in caplog.text:
+                await asyncio.sleep(0.01)
+        stop.set()
+        await task
+
+    assert caplog.text.count("색인을 미룹니다") == 1
+    assert "번째 부분" not in caplog.text

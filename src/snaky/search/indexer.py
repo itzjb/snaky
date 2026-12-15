@@ -1,14 +1,33 @@
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import Protocol
 
-from sqlalchemy import delete, insert, select
+from openai import APIStatusError
+from sqlalchemy import delete, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from snaky.core.llm import LLM
+from snaky.core.llm import EMBED_ERRORS, LLM, LLMOutputError
 from snaky.core.tables import chunks, items
 from snaky.core.types import SourceItem
 from snaky.search.chunking import chunk_text
+
+logger = logging.getLogger(__name__)
+
+FILL_BATCH = 32
+PROBE_TEXT = "snaky"
+
+
+def _refused(exc: Exception) -> bool:
+    """서버가 글을 받았지만 벡터를 내지 못했는지. 끊김·한도 초과는 아니다."""
+    if isinstance(exc, APIStatusError):
+        return exc.status_code in (400, 413, 500)
+    return isinstance(exc, LLMOutputError)
+
+
+def _reason(exc: Exception) -> str:
+    return " ".join(str(exc).split())[:200] or type(exc).__name__
 
 
 class WikiPages(Protocol):
@@ -25,11 +44,41 @@ class Indexer:
     def __init__(self, engine: AsyncEngine, llm: LLM) -> None:
         self._engine = engine
         self._llm = llm
+        # 서버가 거절한 청크. 다시 켜면 비워지므로 Ollama를 고친 뒤 한 번 더 시도한다
+        self._skipped: set[int] = set()
 
-    async def _embed(self, texts: list[str]) -> list[list[float]]:
+    async def _split_embed(self, texts: list[str]) -> list[list[float] | Exception]:
+        """한 청크 때문에 나머지까지 실패하지 않게, 거절당하면 반씩 나눠 보낸다."""
+        try:
+            return list(await self._llm.embed(texts))
+        except EMBED_ERRORS as exc:
+            if not _refused(exc):
+                raise
+            if len(texts) == 1:
+                return [exc]
+        middle = len(texts) // 2
+        return [
+            *await self._split_embed(texts[:middle]),
+            *await self._split_embed(texts[middle:]),
+        ]
+
+    async def _try_embed(self, texts: list[str]) -> list[list[float] | Exception]:
+        """청크마다 벡터나 거절 이유를 준다. 서버 자체가 고장이면 예외를 낸다."""
         if not texts:
             return []
-        return await self._llm.embed(texts)
+        results = await self._split_embed(texts)
+        if all(isinstance(result, Exception) for result in results):
+            # 글이 문제인지 서버가 문제인지 평범한 글로 가린다
+            await self._llm.embed([PROBE_TEXT])
+        return results
+
+    async def _embed(self, texts: list[str]) -> list[list[float] | None]:
+        """실패한 자리는 None으로 둔다. `fill_missing`이 나중에 채우고 로그를 남긴다."""
+        try:
+            results = await self._try_embed(texts)
+        except EMBED_ERRORS:
+            return [None] * len(texts)
+        return [None if isinstance(result, Exception) else result for result in results]
 
     @staticmethod
     def _rows(
@@ -37,7 +86,7 @@ class Indexer:
         owner_type: str,
         owner_ref: str,
         texts: list[str],
-        embeddings: list[list[float]],
+        embeddings: list[list[float] | None],
     ) -> list[dict[str, object]]:
         return [
             {
@@ -120,3 +169,71 @@ class Indexer:
             text = repo.read(path)
             if text is not None:
                 await self.index_page(space, path, text)
+
+    async def fill_missing(self) -> int:
+        """임베딩이 빈 청크를 한 묶음 채우고 처리한 수를 준다. 남은 게 없으면 0."""
+        async with self._engine.connect() as conn:
+            result = await conn.execute(
+                select(
+                    chunks.c.id,
+                    chunks.c.owner_type,
+                    chunks.c.owner_ref,
+                    chunks.c.ord,
+                    chunks.c.text,
+                )
+                .where(chunks.c.embedding.is_(None), chunks.c.id.not_in(self._skipped))
+                .order_by(chunks.c.id)
+                .limit(FILL_BATCH)
+            )
+            rows = result.mappings().all()
+        if not rows:
+            return 0
+
+        results = await self._try_embed([row["text"] for row in rows])
+        async with self._engine.begin() as conn:
+            for row, vector in zip(rows, results, strict=True):
+                if not isinstance(vector, Exception):
+                    await conn.execute(
+                        update(chunks).where(chunks.c.id == row["id"]).values(embedding=vector)
+                    )
+                    continue
+                self._skipped.add(row["id"])
+                owner = f"위키 페이지 {row['owner_ref']}"
+                if row["owner_type"] == "item":
+                    source = await conn.scalar(
+                        select(items.c.source).where(items.c.id == int(row["owner_ref"][1:]))
+                    )
+                    owner = f"{source} 원본 {row['owner_ref']}"
+                # 회의 내용이 로그로 새지 않게 본문은 찍지 않는다
+                logger.warning(
+                    "%s의 %d번째 부분(%d자)은 임베딩하지 못해 낱말 검색에만 나옵니다: %s",
+                    owner,
+                    row["ord"] + 1,
+                    len(row["text"]),
+                    _reason(vector),
+                )
+        return len(rows)
+
+
+async def index_loop(indexer: Indexer, stop: asyncio.Event, every: float = 60.0) -> None:
+    """stop이 설정될 때까지 미뤄 둔 색인을 채운다."""
+    delayed = False
+    while not stop.is_set():
+        try:
+            if await indexer.fill_missing():
+                continue
+            if delayed:
+                logger.info("미뤄 둔 검색 색인을 마쳤습니다", extra={"mark": "✓"})
+            delayed = False
+        except EMBED_ERRORS as exc:
+            if not delayed:
+                logger.warning(
+                    "임베딩 서버에 문제가 있어 검색 색인을 미룹니다: %s", _reason(exc)
+                )
+            delayed = True
+        except Exception:
+            logger.exception("검색 색인을 채우다 오류가 났습니다")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=every)
+        except TimeoutError:
+            pass

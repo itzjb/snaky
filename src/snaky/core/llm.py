@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 from collections.abc import Callable
 from typing import Literal, Protocol, TypeVar
 
-from openai import AsyncOpenAI, BadRequestError
+from openai import AsyncOpenAI, BadRequestError, OpenAIError
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
@@ -26,6 +27,10 @@ RETRY_MESSAGE = (
 
 class LLMOutputError(Exception):
     """LLM 응답을 해석할 수 없을 때 난다."""
+
+
+# 임베딩 서버가 낼 수 있는 오류. 저장과 낱말 검색은 이 오류와 무관하게 이어 간다
+EMBED_ERRORS = (OpenAIError, LLMOutputError)
 
 
 class LLM(Protocol):
@@ -132,6 +137,8 @@ class LLMClient(LLM):
                     raise LLMOutputError(
                         f"임베딩 차원이 설정과 다르다: {len(vector)} != {self._emb.dim}"
                     )
+                if not all(map(math.isfinite, vector)):
+                    raise LLMOutputError("임베딩에 숫자가 아닌 값(NaN)이 있다")
                 vectors.append(vector)
         return vectors
 
@@ -179,6 +186,7 @@ class FakeLLM(LLM):
 
 
 __all__: list[str] = [
+    "EMBED_ERRORS",
     "LLM",
     "FakeLLM",
     "LLMClient",

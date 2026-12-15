@@ -202,6 +202,36 @@ async def test_connection_failure_delays_without_counting_attempt(
     assert await worker.consume_batch(db.engine, pipeline) is False
 
 
+@pytest.mark.parametrize("error", ["status", "connection"])
+async def test_embedding_failure_does_not_rewrite_the_wiki(
+    db: Any, tmp_path: Path, error: str
+) -> None:
+    ids = await add_records(db, 5)
+
+    def reply(system: str, user: str) -> str:
+        match = PATH_RE.search(user)
+        if match is None:
+            return json.dumps({"pages": [{"path": "topics/a", "source_ids": ids}]})
+        return page(match[1], ids)
+
+    pipeline, llm = make(db, tmp_path, reply)
+
+    async def broken(texts: list[str]) -> list[list[float]]:
+        request = httpx.Request("POST", "http://llm.test")
+        if error == "connection":
+            raise openai.APIConnectionError(request=request)
+        response = httpx.Response(500, request=request)
+        raise openai.InternalServerError("NaN", response=response, body=None)
+
+    llm.embed = broken  # type: ignore[method-assign]
+
+    assert await worker.consume_batch(db.engine, pipeline) is True
+
+    assert await job_states(db) == {("done", 0): 5}
+    assert len(llm.calls) == 2
+    assert await worker.consume_batch(db.engine, pipeline) is False
+
+
 async def test_unreadable_plan_falls_back_to_single_runs(db: Any, tmp_path: Path) -> None:
     await add_records(db, 5)
     pipeline, _ = make(db, tmp_path, lambda system, user: "JSON 아님")

@@ -20,7 +20,7 @@ from snaky.core.db import make_engine
 from snaky.core.llm import LLMClient, LLMOutputError
 from snaky.core.tables import jobs
 from snaky.progress import status, ticking
-from snaky.search.indexer import Indexer
+from snaky.search.indexer import Indexer, index_loop
 from snaky.search.searcher import Searcher
 from snaky.wiki.batch import BatchPipeline, BatchResult
 from snaky.wiki.episodes import (
@@ -240,7 +240,7 @@ async def resume_interrupted(engine: AsyncEngine) -> None:
 
 
 async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
-    """GitHub·Notion 수집·에피소드 승격·ingest 소비 루프를 함께 돌린다.
+    """GitHub·Notion 수집·에피소드 승격·ingest 소비·색인 보충 루프를 함께 돌린다.
 
     stop 이 설정되면 모든 루프가 끝나고 사용한 LLM 클라이언트와 DB 엔진을
     정리한다.
@@ -249,11 +249,12 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     llm = LLMClient(settings.llm, settings.embeddings)
     try:
         await resume_interrupted(engine)
+        indexer = Indexer(engine, llm)
         pipeline = BatchPipeline(
             engine,
             llm,
             Searcher(engine, llm),
-            Indexer(engine, llm),
+            indexer,
             settings.wiki_root,
         )
         await asyncio.gather(
@@ -261,6 +262,7 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
             notion_loop(settings, stop),
             promote_loop(engine, stop),
             consume_loop(engine, pipeline, stop),
+            index_loop(indexer, stop),
         )
     finally:
         await llm.aclose()

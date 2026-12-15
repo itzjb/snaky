@@ -71,7 +71,8 @@ chunks = Table(
     Column("owner_ref", Text, nullable=False),
     Column("ord", Integer, nullable=False),
     Column("text", Text, nullable=False),
-    Column("embedding", Vector(DIM), nullable=False),
+    # 비어 있으면 아직 임베딩하지 못한 청크다. 낱말 검색에는 나온다
+    Column("embedding", Vector(DIM)),
     CheckConstraint("owner_type IN ('item', 'page')", name="ck_chunks_owner_type"),
 )
 Index(

@@ -143,6 +143,7 @@ class Searcher:
             .where(
                 chunks.c.space == space,
                 chunks.c.owner_type.in_(owner_types),
+                chunks.c.embedding.is_not(None),
             )
             .order_by(distance)
             .limit(LIST_LIMIT)

@@ -213,3 +213,18 @@ async def test_effort_streams_and_falls_back_when_unsupported() -> None:
 async def test_extract_json_keeps_code_blocks_inside_content(text: str) -> None:
     content = json.loads(_extract_json(text))["content"]
     assert content == '예시\n```json\n{"a": 1}\n```\n끝'
+
+
+@respx.mock
+async def test_embed_rejects_nan() -> None:
+    body = (
+        '{"object":"list","model":"m","data":'
+        '[{"object":"embedding","index":0,"embedding":[NaN,0.1]}]}'
+    )
+    respx.post(EMBEDDINGS_URL).mock(
+        return_value=httpx.Response(
+            200, text=body, headers={"content-type": "application/json"}
+        )
+    )
+    with pytest.raises(LLMOutputError, match="NaN"):
+        await make_client(dim=2).embed(["x"])
