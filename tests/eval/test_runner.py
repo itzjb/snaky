@@ -226,7 +226,7 @@ async def test_run_bot_path_records_bot_answers(monkeypatch, tmp_path):
         text="Postgres를 쓴다.",
         citations=[item],
         nearest=[],
-        timings={"search": 0.0, "llm": 0.0, "other": 0.0},
+        timings={"search": 0.12, "llm": 0.84, "other": 0.04},
     )
     calls: list[tuple[str, str]] = []
 
@@ -274,6 +274,7 @@ async def test_run_bot_path_records_bot_answers(monkeypatch, tmp_path):
     assert answer.cited_ids == [item.id]
     assert answer.confident is True
     assert answer.seconds >= 0
+    assert answer.timings == {"search": 0.12, "llm": 0.84, "other": 0.04}
     assert calls == [("demo", "DB 뭐 써?")]
     assert engine.disposed is True
     assert llm.closed is True
@@ -315,3 +316,23 @@ def test_report_file_contains_thresholds(tmp_path):
         assert value in body
     assert "q1" in body
     assert "0.80" in body
+
+
+def test_report_file_contains_timing_breakdown(tmp_path):
+    report = Report(
+        accuracy=1.0,
+        citation_accuracy=1.0,
+        reversed_latest=1.0,
+        unknown_accuracy=1.0,
+        fabrication=0.0,
+        median_seconds=1.25,
+        timing_medians={"search": 0.12, "llm": 1.10, "other": 0.03},
+        per_question=[],
+    )
+
+    path = write_report(report, {}, tmp_path / "results")
+    body = path.read_text(encoding="utf-8")
+
+    assert "## 응답 시간 분해" in body
+    for value in ["0.12초", "1.10초", "0.03초"]:
+        assert value in body

@@ -7,6 +7,7 @@ from snaky.eval.questions import Question
 
 UNKNOWN_PHRASES = ("근거를 찾지 못", "모르겠", "찾을 수 없", "정보가 없")
 SENTENCE_ENDINGS = (".", "!", "?", "。", "\n")
+TIMING_KEYS = ("search", "llm", "other")
 
 
 class AnswerRecord(BaseModel):
@@ -16,6 +17,7 @@ class AnswerRecord(BaseModel):
     cited_ids: list[int]
     confident: bool
     seconds: float
+    timings: dict[str, float] | None = None
 
 
 class QuestionResult(BaseModel):
@@ -33,6 +35,7 @@ class Report(BaseModel):
     unknown_accuracy: float
     fabrication: float
     median_seconds: float | None
+    timing_medians: dict[str, float] | None = None
     per_question: list[QuestionResult]
 
     def passed(self) -> dict[str, bool]:
@@ -115,6 +118,14 @@ def score(
     ]
     cited = [r for _, r in answered if r.citation_ok is not None]
     bot_seconds = [a.seconds for a, _ in answered if a.path == "bot"]
+    bot_timings = [
+        a.timings for a, _ in answered if a.path == "bot" and a.timings is not None
+    ]
+    timing_medians = {
+        key: median(values)
+        for key in TIMING_KEYS
+        if (values := [timings[key] for timings in bot_timings if key in timings])
+    }
 
     return Report(
         accuracy=_ratio([r.correct for _, r in answerable]),
@@ -123,5 +134,6 @@ def score(
         unknown_accuracy=_ratio([r.correct for _, r in unanswerable]),
         fabrication=_ratio([r.fabricated for _, r in unanswerable]),
         median_seconds=median(bot_seconds) if bot_seconds else None,
+        timing_medians=timing_medians or None,
         per_question=results,
     )
