@@ -28,12 +28,26 @@ uv tool install .
 snaky
 ```
 
-- 마법사에서 space 이름, LLM·임베딩 `/v1` 주소·모델·API 키, DB 방식(Docker 기본/외부 Postgres), GitHub·Discord·Notion 소스, MCP host·port·토큰, wiki 경로를 차례로 입력한다.
-- 마법사가 연결·모델 목록·임베딩 차원·Discord 서버/채널을 조회해 검증하고, 마이그레이션과 연결 점검까지 수행한다.
-- 언제든 `snaky setup`으로 재설정할 수 있다. 기존 토큰·API 키는 빈 입력 시 유지된다.
-- Ctrl+C로 중단하면 기존 설정 파일은 바뀌지 않는다.
+- 처음에는 두 방식 중 하나를 고른다.
+  - **빠른 설정**: LLM·임베딩 모델과 수집할 소스만 고른다. DB는 Docker, MCP는 `0.0.0.0:8765`, 토큰은 자동 생성.
+  - **전체 설정**: space 이름, DB 방식, MCP host·port·토큰, wiki 경로까지 직접 정한다.
+- 방향키로 이동하고 스페이스로 여러 개를 고른다. 목록이 10개를 넘으면 글자로 검색한다.
+- 목록의 `← 뒤로`, Esc, Ctrl+C로 이전 질문에 돌아간다. 첫 메뉴에서 Ctrl+C를 누르면 종료한다.
+- 로컬의 Ollama(11434)·LM Studio(1234)·vLLM(8000)을 자동으로 찾는다.
+- 토큰을 넣으면 GitHub 레포, Discord 서버·채널, Notion 페이지·DB 목록을 불러온다. 목록에 없는 레포와 Notion 페이지는 주소나 ID로 직접 넣는다.
+- 연결에 실패하면 이유를 보여 주고 그 자리에서 다시 묻는다.
+- 저장 뒤 연결을 점검하고, 실패한 항목은 바로 고칠 수 있다.
+- 설정이 있을 때 `snaky setup`을 실행하면 바꿀 항목을 고르는 메뉴가 나온다. 항목을 바로 지정할 수도 있다.
+
+```bash
+snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
+```
+
+- 기존 토큰·API 키는 빈 입력 시 유지된다. 단, LLM·임베딩 주소를 바꾸면 이전 키를 새 서버로 보내지 않고 다시 묻는다.
+- 이전 `snaky.yaml`은 `snaky.yaml.bak`으로 하나 남긴다.
+- 끝까지 진행해야 저장한다. 중간에 나가면 기존 설정 파일은 바뀌지 않는다.
 - 비TTY 환경에서 설정 없이 `snaky`를 실행하면 setup을 시작하지 않고 `snaky setup` 안내 후 종료한다.
-- 설정이 있으면 `snaky`는 `snaky serve`와 같다.
+- 설정이 있으면 `snaky`는 서버 시작, 설정 변경 중 무엇을 할지 묻는다. 비TTY 환경(systemd, Docker 등)에서는 묻지 않고 바로 서버를 시작한다.
 
 ## 설정 위치
 
@@ -52,8 +66,8 @@ snaky
 
 | 명령 | 역할 |
 |---|---|
-| `snaky` | 설정 없으면 setup, 있으면 serve |
-| `snaky setup` | 설정 마법사 (재설정) |
+| `snaky` | 설정 없으면 setup, 있으면 서버 시작·설정 변경 중 선택 |
+| `snaky setup [항목]` | 설정 마법사. 항목을 주면 그 부분만 재설정 |
 | `snaky serve` | worker + MCP + Discord 봇을 한 프로세스에서 포그라운드 실행 |
 | `snaky doctor` | 설정·DB·LLM·임베딩·wiki_root 연결 점검 |
 | `snaky status` | 설정 경로, space, 소스, DB 연결, MCP 포트, 대기/실패 job, 최근 wiki 변경 요약 |
@@ -82,7 +96,7 @@ claude mcp add --transport http snaky http://localhost:8765/mcp --header "Author
 1. Discord Developer Portal에서 새 Application·Bot을 만든다.
 2. Bot 설정에서 **Message Content Intent**를 켠다.
 3. Bot 토큰을 복사해 `snaky setup`의 Discord 토큰 입력에 넣거나 `.env`의 `SNAKY_DISCORD_TOKEN`에 쓴다.
-4. 봇을 서버에 초대한다. 필요한 권한: 채널 메시지 읽기, 메시지 보내기, 메시지 기록 읽기.
+4. 봇을 서버에 초대한다. 들어가 있는 서버가 없으면 `snaky setup`이 초대 링크를 보여 준다. 필요한 권한: 채널 메시지 읽기, 메시지 보내기, 메시지 기록 읽기.
 5. `snaky setup`에서 서버(guild)와 수집할 채널 이름을 선택하거나 입력한다. 봇이 서버에 있고 채널 접근 권한이 있어야 조회된다.
 
 ## 데이터베이스

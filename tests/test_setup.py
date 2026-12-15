@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import typer
 
 import snaky.setup as setup_mod
 from snaky.config import (
@@ -27,10 +28,14 @@ from snaky.setup import (
     write_setup_files,
 )
 from snaky.setup_discovery import (
+    DiscordApp,
     DiscordChannel,
     DiscordGuild,
     DiscoveryError,
+    LocalServer,
+    NotionTarget,
 )
+from snaky.setup_prompt import GoBack
 
 EXISTING_YAML = """\
 llm:
@@ -63,6 +68,10 @@ database:
 """
 
 
+class Script(list[Any]):
+    """같은 질문에 차례로 내놓을 답. 다 쓰면 IndexError로 무한 반복을 막는다."""
+
+
 class FakePrompter:
     """라벨 앞부분으로 응답을 찾는 스크립트 대역."""
 
@@ -88,6 +97,8 @@ class FakePrompter:
     ) -> Any:
         for key, value in answers.items():
             if label == key or label.startswith(key + " "):
+                if isinstance(value, Script):
+                    value = value.pop(0)
                 if isinstance(value, BaseException):
                     raise value
                 return value
@@ -170,6 +181,17 @@ def _install_fakes(
         calls["channels"].append((token, guild_id))
         return list(channel_list)
 
+    def undiscovered(token: str) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(setup_mod, "discover_local_servers", list)
+    monkeypatch.setattr(setup_mod, "discover_github_repos", undiscovered)
+    monkeypatch.setattr(setup_mod, "discover_notion_targets", undiscovered)
+    monkeypatch.setattr(
+        setup_mod,
+        "discover_discord_app",
+        lambda token: DiscordApp(id=99, message_content=True),
+    )
     monkeypatch.setattr(setup_mod, "discover_models", fake_discover_models)
     monkeypatch.setattr(setup_mod, "probe_embedding_dim", fake_probe_dim)
     monkeypatch.setattr(setup_mod, "ensure_postgres", fake_ensure_postgres)
@@ -206,9 +228,8 @@ def test_first_run_writes_yaml_and_env_without_secrets_in_yaml(
             "GitHub 레포": "owner/repo1, owner/repo2",
             "Discord 토큰": "dc-secret",
         },
-        confirm={"GitHub 소스": True, "Discord 소스": True, "Notion 소스": False},
-        select={"LLM 모델": 0, "임베딩 모델": 1, "Discord 서버": 0},
-        select_many={"Discord 채널": [0, 1]},
+        select={"설정 방식": 1, "LLM 모델": 0, "임베딩 모델": 1, "Discord 서버": 0},
+        select_many={"수집할 소스": [0, 1], "Discord 채널": [0, 1]},
     )
 
     result = run_setup(prompter)
@@ -289,7 +310,12 @@ def test_embeddings_default_from_llm_but_local_override_is_saved(
             "임베딩 base_url": "http://localhost:11434/v1",
             "임베딩 API key": "sk-local",
         },
-        select={"LLM 모델": 0, "임베딩 모델": 1},
+        select={
+            "설정 방식": 1,
+            "LLM 모델": 0,
+            "임베딩을 돌릴 곳": 1,
+            "임베딩 모델": 1,
+        },
     )
 
     result = run_setup(prompter)
@@ -429,11 +455,11 @@ def test_setup_interrupt_preserves_existing_files(
     prompter = FakePrompter(
         text={
             "LLM base_url": "https://new.test/v1",
-            moment: KeyboardInterrupt(),
+            moment: typer.Abort(),
         }
     )
 
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(typer.Abort):
         run_setup(prompter)
 
     assert config_path.read_bytes() == original_yaml
@@ -443,7 +469,7 @@ def test_setup_interrupt_preserves_existing_files(
     assert calls["doctor"] == []
 
 
-def test_setup_error_preserves_existing_files(
+def test_database_failure_can_be_aborted_without_touching_files(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _setup_env(tmp_path, monkeypatch)
@@ -458,9 +484,14 @@ def test_setup_error_preserves_existing_files(
     original_env = env_path.read_bytes()
     _install_fakes(monkeypatch)
     prompter = FakePrompter(
-        text={"Docker 호스트 포트": "not-a-port"},
-        select={"데이터베이스 모드": 0},
+        text={"Docker 호스트 포트": Script(["not-a-port", "5433"])},
+        select={"데이터베이스 모드": 0, "데이터베이스 연결 실패": 2},
     )
+
+    def broken(port: int, password: str) -> None:
+        raise RuntimeError("Docker 데몬 없음")
+
+    monkeypatch.setattr(setup_mod, "ensure_postgres", broken)
 
     with pytest.raises(setup_mod.SetupError):
         run_setup(prompter)
@@ -508,7 +539,8 @@ database:
         encoding="utf-8",
     )
     env_path.write_text(
-        "SNAKY_DATABASE_URL=postgresql+psycopg://u:p@localhost:5432/db\n",
+        "SNAKY_DATABASE_URL=postgresql+psycopg://u:p@localhost:5432/db\n"
+        "SNAKY_GITHUB_TOKEN=gh\n",
         encoding="utf-8",
     )
     _install_fakes(monkeypatch)
@@ -551,7 +583,8 @@ def test_setup_discord_discovery_failure_falls_back_to_manual_input(
             "Discord guild_id": "12345",
             "Discord 채널 이름": "general, random",
         },
-        confirm={"Discord 소스": True},
+        select={"Discord 연결 실패": 1},
+        select_many={"수집할 소스": [1]},
     )
 
     run_setup(prompter)
@@ -575,7 +608,7 @@ def test_setup_external_database_uses_url_and_upgrades(
             "LLM base_url": "https://api.test/v1",
             "데이터베이스 URL": external_url,
         },
-        select={"데이터베이스 모드": 1},
+        select={"설정 방식": 1, "데이터베이스 모드": 1},
     )
 
     result = run_setup(prompter)
@@ -598,7 +631,10 @@ def test_setup_saves_files_even_when_doctor_checks_fail(
     _setup_env(tmp_path, monkeypatch)
     failures = [Check(name="DB", ok=False, detail="연결 실패"), Check(name="chat", ok=True, detail="ok")]
     calls = _install_fakes(monkeypatch, checks=failures)
-    prompter = FakePrompter(text={"LLM base_url": "https://api.test/v1"})
+    prompter = FakePrompter(
+        text={"LLM base_url": "https://api.test/v1"},
+        confirm={"database 설정을": False},
+    )
 
     result = run_setup(prompter)
 
@@ -721,3 +757,421 @@ def test_write_setup_files_updates_managed_env_keys_and_preserves_others(
     assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
     assert stat.S_IMODE(config_path.parent.stat().st_mode) == 0o700
+
+
+def _write_existing(tmp_path: Path) -> None:
+    (tmp_path / "snaky.yaml").write_text(EXISTING_YAML, encoding="utf-8")
+    (tmp_path / ".env").write_text(
+        "SNAKY_DATABASE_URL=postgresql+psycopg://u:p@localhost:5432/db\n"
+        "SNAKY_LLM__API_KEY=sk-existing\n"
+        "SNAKY_GITHUB_TOKEN=gh-old\n"
+        "SNAKY_DISCORD_TOKEN=dc-old\n",
+        encoding="utf-8",
+    )
+
+
+def test_quick_setup_asks_only_models_and_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    calls = _install_fakes(monkeypatch)
+    prompter = FakePrompter(text={"LLM base_url": "https://api.test/v1"})
+
+    run_setup(prompter)
+
+    settings = load_settings(tmp_path / "snaky.yaml")
+    assert settings.llm.model == "qwen"
+    assert settings.embeddings.model == "bge-m3"
+    assert settings.database.mode == "docker"
+    assert settings.mcp.space == "default"
+    assert settings.mcp_token
+    assert len(calls["ensure_postgres"]) == 1
+    asked = [call[0] for call in prompter.text_calls]
+    assert asked == ["LLM base_url", "LLM API key"]
+
+
+def test_quick_setup_uses_detected_local_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch)
+    server = LocalServer(name="Ollama", base_url="http://localhost:11434/v1")
+    monkeypatch.setattr(setup_mod, "discover_local_servers", lambda: [server])
+    prompter = FakePrompter()
+
+    run_setup(prompter)
+
+    settings = load_settings(tmp_path / "snaky.yaml")
+    assert settings.llm.base_url == "http://localhost:11434/v1"
+    assert settings.embeddings.base_url == "http://localhost:11434/v1"
+    assert prompter.text_calls == []
+
+
+def test_section_setup_changes_only_that_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    calls = _install_fakes(monkeypatch)
+    before = load_settings(tmp_path / "snaky.yaml")
+    monkeypatch.setattr(
+        setup_mod, "discover_github_repos", lambda token: ["team/app", "team/web"]
+    )
+    prompter = FakePrompter(
+        text={"GitHub 레포": "https://github.com/other/lib.git"},
+        select_many={"GitHub 레포": [1, 2]},
+    )
+
+    run_setup(prompter, section="github")
+
+    after = load_settings(tmp_path / "snaky.yaml")
+    github = after.spaces["default"].github
+    assert github is not None and github.repos == ["team/web", "other/lib"]
+    assert after.spaces["default"].discord == before.spaces["default"].discord
+    assert after.llm == before.llm
+    assert after.embeddings == before.embeddings
+    assert calls["upgrade"] == []
+    assert calls["discover_models"] == []
+    backup = tmp_path / "snaky.yaml.bak"
+    assert backup.read_text(encoding="utf-8") == EXISTING_YAML
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+
+def test_unknown_section_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    with pytest.raises(setup_mod.SetupError, match="slack"):
+        run_setup(FakePrompter(), section="slack")
+
+
+def test_reconfigure_menu_hides_secrets_and_runs_chosen_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    mcp_index = setup_mod.SECTION_NAMES.index("mcp") + 1
+    prompter = FakePrompter(
+        text={"MCP port": Script(["99999", "9001"])},
+        select={"무엇을 바꿀까요?": mcp_index, "MCP 접속 허용 범위": 1},
+    )
+
+    run_setup(prompter)
+
+    settings = load_settings(tmp_path / "snaky.yaml")
+    assert (settings.mcp.host, settings.mcp.port) == ("127.0.0.1", 9001)
+    menu = next(call[1] for call in prompter.select_calls if call[0] == "무엇을 바꿀까요?")
+    for secret in ("sk-existing", "gh-old", "dc-old", "u:p@"):
+        assert all(secret not in line for line in menu)
+
+
+def test_saved_key_is_not_sent_to_a_different_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    calls = _install_fakes(monkeypatch)
+
+    run_setup(
+        FakePrompter(text={"LLM base_url": "https://new.test/v1"}), section="llm"
+    )
+
+    assert calls["discover_models"] == [("https://new.test/v1", "none")]
+
+
+def test_missing_v1_suffix_is_added(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+
+    def models(base_url: str, api_key: str) -> list[str]:
+        if not base_url.endswith("/v1"):
+            raise DiscoveryError("없음", status=404)
+        return ["qwen"]
+
+    monkeypatch.setattr(setup_mod, "discover_models", models)
+
+    run_setup(FakePrompter(text={"LLM base_url": "http://gpu.test:8000"}), section="llm")
+
+    assert load_settings(tmp_path / "snaky.yaml").llm.base_url == "http://gpu.test:8000/v1"
+
+
+def test_rejected_api_key_explains_and_asks_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+
+    def models(base_url: str, api_key: str) -> list[str]:
+        if api_key != "sk-good":
+            raise DiscoveryError("거부", status=401)
+        return ["qwen"]
+
+    monkeypatch.setattr(setup_mod, "discover_models", models)
+    prompter = FakePrompter(text={"LLM API key": Script(["sk-bad", "sk-good"])})
+
+    run_setup(prompter, section="llm")
+
+    assert load_settings(tmp_path / "snaky.yaml").llm.api_key == "sk-good"
+    output = capsys.readouterr().out
+    assert "HTTP 401" in output
+    assert "sk-bad" not in output and "sk-good" not in output
+
+
+def test_declining_embedding_change_keeps_old_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    prompter = FakePrompter(
+        select={"임베딩 모델": 2}, confirm={"그래도 임베딩 모델을": False}
+    )
+
+    run_setup(prompter, section="embeddings")
+
+    embeddings = load_settings(tmp_path / "snaky.yaml").embeddings
+    assert (embeddings.model, embeddings.dim) == ("old-embed", 8)
+
+
+def test_database_retry_masks_password(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    url = "postgresql://user:p%40ss@db.test:5432/snaky"
+    attempts: list[str] = []
+
+    def upgrade(database_url_: str) -> None:
+        attempts.append(database_url_)
+        if len(attempts) == 1:
+            raise RuntimeError(f"cannot connect: {database_url_} (p@ss)")
+
+    monkeypatch.setattr(setup_mod, "upgrade_database", upgrade)
+
+    run_setup(FakePrompter(text={"데이터베이스 URL": url}), section="database")
+
+    assert attempts == [url, url]
+    output = capsys.readouterr().out
+    assert "cannot connect" in output
+    assert "p%40ss" not in output and "p@ss" not in output
+
+
+def test_failed_check_reopens_its_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    rounds = [
+        [Check(name="chat", ok=False, detail="timeout")],
+        [Check(name="chat", ok=True, detail="ok")],
+    ]
+
+    async def doctor(settings: Settings) -> list[Check]:
+        return rounds.pop(0)
+
+    monkeypatch.setattr(setup_mod, "run_doctor", doctor)
+    prompter = FakePrompter()
+
+    result = run_setup(prompter, section="mcp")
+
+    assert [check.ok for check in result.checks] == [True]
+    assert any(call[0] == "LLM 모델" for call in prompter.select_calls)
+
+
+def test_discord_without_guild_shows_invite_then_searches_again(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    results = [[], [DiscordGuild(id=7, name="Team")]]
+    monkeypatch.setattr(
+        setup_mod, "discover_discord_guilds", lambda token: results.pop(0)
+    )
+    monkeypatch.setattr(
+        setup_mod,
+        "discover_discord_app",
+        lambda token: DiscordApp(id=99, message_content=False),
+    )
+
+    run_setup(FakePrompter(select_many={"Discord 채널": [0]}), section="discord")
+
+    discord = load_settings(tmp_path / "snaky.yaml").spaces["default"].discord
+    assert discord is not None
+    assert (discord.guild_id, discord.channels) == (7, ["general"])
+    output = capsys.readouterr().out
+    assert "client_id=99" in output
+    assert "Message Content Intent" in output
+
+
+def test_notion_picks_shared_pages_and_meeting_database(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    page, database = (
+        "11111111-1111-1111-1111-111111111111",
+        "22222222-2222-2222-2222-222222222222",
+    )
+    monkeypatch.setattr(
+        setup_mod,
+        "discover_notion_targets",
+        lambda token: [
+            NotionTarget(id=page, title="위키", is_database=False),
+            NotionTarget(id=database, title="회의록", is_database=True),
+        ],
+    )
+    prompter = FakePrompter(
+        text={"Notion 토큰": "ntn"},
+        select_many={"Notion 루트 페이지": [0], "회의록 DB": [0]},
+    )
+
+    run_setup(prompter, section="notion")
+
+    notion = load_settings(tmp_path / "snaky.yaml").spaces["default"].notion
+    assert notion is not None
+    assert (notion.roots, notion.meeting_databases) == ([page], [database])
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        (
+            "https://www.notion.so/team/Wiki-0123456789abcdef0123456789abcdef?v=" + "f" * 32,
+            "01234567-89ab-cdef-0123-456789abcdef",
+        ),
+        ("01234567-89ab-cdef-0123-456789abcdef", "01234567-89ab-cdef-0123-456789abcdef"),
+        ("회의록", None),
+    ],
+)
+def test_parse_notion_id(raw: str, expected: str | None) -> None:
+    assert setup_mod._parse_notion_id(raw) == expected
+
+
+def test_broken_config_is_backed_up(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    (tmp_path / "snaky.yaml").write_text("llm: [broken\n", encoding="utf-8")
+    _install_fakes(monkeypatch)
+
+    run_setup(FakePrompter(text={"LLM base_url": "https://api.test/v1"}))
+
+    backup = tmp_path / "snaky.yaml.bak"
+    assert backup.read_text(encoding="utf-8") == "llm: [broken\n"
+    assert load_settings(tmp_path / "snaky.yaml").llm.model == "qwen"
+
+
+def test_back_returns_to_previous_question_in_same_section(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    prompter = FakePrompter(
+        text={"Discord 토큰": "dc-new"},
+        select={"Discord 서버": Script([0, 1])},
+        select_many={"Discord 채널": Script([GoBack(), [1]])},
+    )
+
+    run_setup(prompter, section="discord")
+
+    settings = load_settings(tmp_path / "snaky.yaml")
+    discord = settings.spaces["default"].discord
+    assert discord is not None
+    assert (discord.guild_id, discord.channels) == (20, ["random"])
+    assert settings.discord_token == "dc-new"
+    asked = [call[0] for call in prompter.text_calls]
+    assert len(asked) == 1, "이미 답한 토큰은 다시 묻지 않는다"
+
+
+def test_back_crosses_steps_without_questions_and_keeps_docker_password(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    calls = _install_fakes(monkeypatch)
+    prompter = FakePrompter(
+        text={"LLM base_url": "https://api.test/v1"},
+        select={"임베딩 모델": Script([0, 1])},
+        select_many={"수집할 소스": Script([GoBack(), []])},
+    )
+
+    run_setup(prompter)
+
+    assert load_settings(tmp_path / "snaky.yaml").embeddings.model == "bge-m3"
+    passwords = {password for _, password in calls["ensure_postgres"]}
+    assert len(calls["ensure_postgres"]) == 2
+    assert len(passwords) == 1
+
+
+def test_back_from_first_question_returns_to_mode_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch)
+    prompter = FakePrompter(
+        text={
+            "LLM base_url": Script([GoBack(), "https://api.test/v1"]),
+            "space 이름": "team",
+        },
+        select={"설정 방식": Script([0, 1])},
+    )
+
+    run_setup(prompter)
+
+    assert load_settings(tmp_path / "snaky.yaml").mcp.space == "team"
+
+
+def test_back_from_section_discards_changes_and_shows_menu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    before = (tmp_path / "snaky.yaml").read_bytes()
+    prompter = FakePrompter(
+        text={"MCP port": GoBack()},
+        select={
+            "MCP 접속 허용 범위": Script([1, GoBack()]),
+            "무엇을 바꿀까요?": GoBack(),
+        },
+    )
+
+    with pytest.raises(GoBack):
+        run_setup(prompter, section="mcp")
+
+    assert (tmp_path / "snaky.yaml").read_bytes() == before
+    assert not (tmp_path / "snaky.yaml.bak").exists()
+    menu = next(c[1] for c in prompter.select_calls if c[0] == "무엇을 바꿀까요?")
+    assert "mcp: 0.0.0.0:8765" in menu
+
+
+def test_interrupting_checks_keeps_saved_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch)
+
+    async def interrupted(settings: Settings) -> list[Check]:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(setup_mod, "run_doctor", interrupted)
+
+    result = run_setup(FakePrompter(text={"LLM base_url": "https://api.test/v1"}))
+
+    assert result.checks == []
+    assert (tmp_path / "snaky.yaml").exists()

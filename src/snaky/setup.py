@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import secrets
 import tempfile
-from dataclasses import dataclass
+from collections.abc import Callable
+from copy import deepcopy
+from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+from uuid import UUID
 
-import typer
 import yaml
 
 from snaky.config import (
@@ -31,98 +34,42 @@ from snaky.core.migrate import upgrade_database
 from snaky.core.postgres import database_url, ensure_postgres, password_from_url
 from snaky.core.tables import use_embedding_dim
 from snaky.setup_discovery import (
+    DiscordApp,
     DiscordChannel,
-    DiscordGuild,
+    DiscoveryError,
+    discover_discord_app,
     discover_discord_channels,
     discover_discord_guilds,
+    discover_github_repos,
+    discover_local_servers,
     discover_models,
+    discover_notion_targets,
     probe_embedding_dim,
+)
+from snaky.setup_prompt import (
+    GoBack,
+    Prompter,
+    ReplayPrompter,
+    SetupError,
+    default_prompter,
+    heading,
+    info,
+    set_quiet,
+    success,
+    warn,
 )
 
 MCP_TOKEN_GENERATED_LENGTH = 24
 KEEP_SUFFIX = " (설정됨, Enter=유지)"
 
 
-class SetupError(RuntimeError):
-    """setup 중 사용자 입력이나 준비 작업이 실패했을 때."""
-
-
-class Prompter(Protocol):
-    def text(self, label: str, default: str = "", hide: bool = False) -> str: ...
-
-    def confirm(self, label: str, default: bool = False) -> bool: ...
-
-    def select(self, label: str, choices: list[str], default: int = 0) -> int: ...
-
-    def select_many(
-        self, label: str, choices: list[str], defaults: list[int] | None = None
-    ) -> list[int]: ...
-
-
-class TyperPrompter:
-    """Typer 프롬프트를 사용하는 기본 Prompter."""
-
-    def text(self, label: str, default: str = "", hide: bool = False) -> str:
-        return str(typer.prompt(label, default=default, hide_input=hide))
-
-    def confirm(self, label: str, default: bool = False) -> bool:
-        return bool(typer.confirm(label, default=default))
-
-    def _print_choices(self, label: str, choices: list[str]) -> None:
-        typer.echo(label)
-        for number, choice in enumerate(choices, start=1):
-            typer.echo(f"  {number}. {choice}")
-
-    def select(self, label: str, choices: list[str], default: int = 0) -> int:
-        if not choices:
-            raise SetupError(f"{label} 선택지가 없습니다.")
-        self._print_choices(label, choices)
-        default_number = str(min(max(default, 0), len(choices) - 1) + 1)
-        while True:
-            raw = str(typer.prompt("번호 입력", default=default_number)).strip()
-            try:
-                index = int(raw) - 1
-            except ValueError:
-                index = -1
-            if 0 <= index < len(choices):
-                return index
-            typer.echo(f"1에서 {len(choices)} 사이의 번호를 입력하세요.")
-
-    def select_many(
-        self, label: str, choices: list[str], defaults: list[int] | None = None
-    ) -> list[int]:
-        if not choices:
-            raise SetupError(f"{label} 선택지가 없습니다.")
-        self._print_choices(label, choices)
-        default_numbers = ",".join(
-            str(index + 1)
-            for index in (defaults or [])
-            if 0 <= index < len(choices)
-        )
-        while True:
-            raw = str(
-                typer.prompt("번호 입력 (쉼표 구분)", default=default_numbers)
-            ).strip()
-            if not raw:
-                return []
-            numbers: list[int] = []
-            valid = True
-            for part in raw.split(","):
-                text = part.strip()
-                if not text:
-                    continue
-                try:
-                    number = int(text)
-                except ValueError:
-                    valid = False
-                    break
-                if not 1 <= number <= len(choices):
-                    valid = False
-                    break
-                numbers.append(number)
-            if valid:
-                return list(dict.fromkeys(number - 1 for number in numbers))
-            typer.echo(f"1에서 {len(choices)} 사이의 번호를 쉼표로 구분해 입력하세요.")
+_REPO_RE = re.compile(
+    r"(?:(?:https?://)?github\.com/)?(?P<owner>[\w.-]+)/(?P<name>[\w.-]+?)(?:\.git)?/?"
+)
+_NOTION_ID_RE = re.compile(
+    r"(?<![0-9a-fA-F])([0-9a-fA-F]{8}-?(?:[0-9a-fA-F]{4}-?){3}[0-9a-fA-F]{12})$"
+)
+EMBEDDING_NAME_HINTS = ("embed", "bge", "gte-", "e5-", "minilm")
 
 
 @dataclass
@@ -220,7 +167,10 @@ def write_setup_files(
     settings: Settings,
     env_values: dict[str, str],
 ) -> None:
-    """YAML과 `.env`를 원자적으로 쓴다. 비밀 값은 YAML에 남기지 않는다."""
+    """YAML과 `.env`를 원자적으로 쓴다. 비밀 값은 YAML에 남기지 않는다.
+
+    이전 YAML은 `.bak`으로 하나 남긴다.
+    """
     existing_env = (
         env_path.read_text(encoding="utf-8") if env_path.exists() else ""
     )
@@ -229,6 +179,9 @@ def write_setup_files(
     for directory in dict.fromkeys((config_path.parent, env_path.parent)):
         directory.mkdir(parents=True, exist_ok=True)
         os.chmod(directory, 0o700)
+    if config_path.exists():
+        backup = config_path.with_name(f"{config_path.name}.bak")
+        _atomic_write(backup, config_path.read_text(encoding="utf-8"), 0o600)
     _atomic_write(config_path, yaml_text, 0o600)
     _atomic_write(env_path, env_text, 0o600)
 
@@ -246,6 +199,11 @@ def format_setup_summary(result: SetupResult) -> str:
             lines.append(f"  {status}  {check.name:<{name_width}}  {check.detail}")
     else:
         lines.append("점검 결과: 건너뜀")
+    if any(not check.ok for check in result.checks):
+        lines.append(
+            "실패한 항목만 고치기: snaky setup <항목> "
+            f"({', '.join(SECTION_NAMES)})"
+        )
     lines.append("다음: snaky")
     host = result.settings.mcp.host
     if host in ("0.0.0.0", "::", ""):
@@ -262,11 +220,11 @@ def format_setup_summary(result: SetupResult) -> str:
 
 
 def _ask_text(prompter: Prompter, label: str, default: str = "") -> str:
-    raw = prompter.text(label, default=default).strip()
-    value = raw or default.strip()
-    if not value:
-        raise SetupError(f"{label} 값을 입력하세요.")
-    return value
+    while True:
+        value = prompter.text(label, default=default).strip() or default.strip()
+        if value:
+            return value
+        warn(f"{label} 값을 입력하세요.")
 
 
 def _ask_secret(
@@ -279,79 +237,66 @@ def _ask_secret(
     return raw or current
 
 
-def _parse_int(
-    value: str,
-    label: str,
-    *,
-    minimum: int | None = None,
-    maximum: int | None = None,
-) -> int:
-    try:
-        number = int(value.strip())
-    except ValueError as exc:
-        raise SetupError(f"{label} 값이 정수가 아닙니다: {value!r}") from exc
-    if minimum is not None and number < minimum:
-        raise SetupError(f"{label} 값은 {minimum} 이상이어야 합니다.")
-    if maximum is not None and number > maximum:
-        raise SetupError(f"{label} 값은 {maximum} 이하여야 합니다.")
-    return number
+def _ask_port(prompter: Prompter, label: str, default: int) -> int:
+    while True:
+        raw = _ask_text(prompter, label, str(default))
+        if raw.isdecimal() and 1 <= int(raw) <= 65535:
+            return int(raw)
+        warn(f"{label}는 1에서 65535 사이의 숫자여야 합니다.")
+
+
+def _ask_positive_int(prompter: Prompter, label: str, default: str) -> int:
+    while True:
+        raw = _ask_text(prompter, label, default)
+        if raw.isdecimal() and int(raw) > 0:
+            return int(raw)
+        warn(f"{label}은(는) 1 이상의 숫자여야 합니다.")
+
+
+def _ask_url(prompter: Prompter, label: str, default: str) -> str:
+    while True:
+        value = _ask_text(prompter, label, default)
+        if value.startswith(("http://", "https://")):
+            return value.rstrip("/")
+        warn("http:// 또는 https://로 시작하는 주소를 입력하세요.")
 
 
 def _parse_csv(value: str) -> list[str]:
-    return [item.strip() for item in value.split(",") if item.strip()]
+    return list(dict.fromkeys(item.strip() for item in value.split(",") if item.strip()))
 
 
-def _pick_index(
+def _ask_list(
     prompter: Prompter,
     label: str,
-    choices: list[str],
-    default: int,
-) -> int:
-    if not choices:
-        raise SetupError(f"{label} 목록이 비어 있습니다.")
-    index = prompter.select(label, choices, default=default)
-    if not 0 <= index < len(choices):
-        raise SetupError(f"{label} 선택이 올바르지 않습니다: {index}")
-    return index
-
-
-def _pick_many(
-    prompter: Prompter,
-    label: str,
-    choices: list[str],
-    defaults: list[int] | None,
+    current: list[str],
+    parse: Callable[[str], str | None],
+    example: str,
 ) -> list[str]:
-    if not choices:
-        raise SetupError(f"{label} 목록이 비어 있습니다.")
-    indices = prompter.select_many(label, choices, defaults=defaults)
-    names: list[str] = []
-    for index in indices:
-        if not 0 <= index < len(choices):
-            raise SetupError(f"{label} 선택이 올바르지 않습니다: {index}")
-        names.append(choices[index])
-    unique = list(dict.fromkeys(names))
-    if not unique:
-        raise SetupError(f"{label}를 하나 이상 선택하세요.")
-    return unique
+    """쉼표로 구분한 값을 하나 이상 받는다. 이미 저장된 값은 형식을 다시 따지지 않는다."""
+    default = ",".join(current)
+    while True:
+        raw = prompter.text(f"{label} (쉼표 구분)", default=default).strip()
+        items = _parse_csv(raw or default)
+        parsed = {item: item if item in current else parse(item) for item in items}
+        wrong = [item for item, value in parsed.items() if value is None]
+        if wrong:
+            warn(f"형식이 맞지 않습니다: {', '.join(wrong)} (예: {example})")
+        elif not items:
+            warn(f"{label}을(를) 하나 이상 입력하세요. (예: {example})")
+        else:
+            return list(dict.fromkeys(value for value in parsed.values() if value))
 
 
-def _choose_model(
-    prompter: Prompter,
-    label: str,
-    base_url: str,
-    api_key: str,
-    existing_model: str,
-) -> str:
-    try:
-        models = discover_models(base_url, api_key)
-    except Exception:  # noqa: BLE001 — 조회 실패 시 직접 입력으로 넘어간다
-        models = []
-    if models:
-        default_index = (
-            models.index(existing_model) if existing_model in models else 0
-        )
-        return models[_pick_index(prompter, label, models, default_index)]
-    return _ask_text(prompter, label, existing_model)
+def _parse_repo(value: str) -> str | None:
+    match = _REPO_RE.fullmatch(value)
+    return f"{match['owner']}/{match['name']}" if match else None
+
+
+def _parse_notion_id(value: str) -> str | None:
+    """Notion 링크나 ID에서 UUID를 꺼낸다. 링크의 `?v=`는 보기 ID라 무시한다."""
+    path = value.split("?", 1)[0].split("#", 1)[0].rstrip("/")
+    match = _NOTION_ID_RE.search(path)
+    return str(UUID(match.group(1))) if match else None
 
 
 def _existing_env_value(
@@ -372,389 +317,843 @@ def _safe_password(url: str) -> str:
         return ""
 
 
+def _mask_password(message: str, url: str) -> str:
+    """드라이버 오류에 섞여 나올 수 있는 연결 URL과 비밀번호를 가린다."""
+    raw = url.partition("://")[2].rpartition("@")[0].partition(":")[2]
+    for hidden in (url, raw, _safe_password(url)):
+        if hidden:
+            message = message.replace(hidden, "***")
+    return message
+
+
 def _default_wiki_root() -> Path:
     xdg = os.environ.get("XDG_DATA_HOME")
     base = Path(xdg).expanduser() if xdg else Path.home() / ".local" / "share"
     return base / "snaky" / "wiki"
 
 
-def _manual_channels(
-    prompter: Prompter, old_channels: list[str] | None
-) -> list[str]:
-    default_channels = ",".join(old_channels or [])
-    raw = prompter.text(
-        "Discord 채널 이름 (쉼표 구분)", default=default_channels
-    ).strip()
-    channels = _parse_csv(raw or default_channels)
-    if not channels:
-        raise SetupError("Discord 채널 이름을 하나 이상 입력하세요.")
-    return channels
+@dataclass
+class _Draft:
+    """마법사가 채워 가는 설정. 기존 설정이 있으면 그 값으로 시작한다."""
 
-
-def _prepare_database(
-    prompter: Prompter,
-    existing: Settings | None,
-    existing_db_url: str,
-) -> tuple[DatabaseConfig, str]:
-    default_mode = existing.database.mode if existing is not None else "docker"
-    mode_index = _pick_index(
-        prompter,
-        "데이터베이스 모드",
-        ["docker", "external"],
-        0 if default_mode == "docker" else 1,
+    space: str = "default"
+    spaces: dict[str, SpaceConfig] = field(default_factory=dict)
+    llm: EndpointConfig | None = None
+    embeddings: EmbeddingConfig | None = None
+    database: DatabaseConfig = field(
+        default_factory=lambda: DatabaseConfig(mode="docker")
     )
-    if mode_index == 0:
-        default_port = existing.database.port if existing is not None else 5433
-        port_raw = _ask_text(prompter, "Docker 호스트 포트", str(default_port))
-        port = _parse_int(
-            port_raw, "Docker 호스트 포트", minimum=1, maximum=65535
+    db_url: str = ""
+    # 컨테이너를 만든 비밀번호. 다시 시도하거나 뒤로 가도 같은 값을 써야 한다.
+    docker_password: str = ""
+    github_token: str = ""
+    discord_token: str = ""
+    notion_token: str = ""
+    mcp_host: str = "0.0.0.0"
+    mcp_port: int = 8765
+    mcp_token: str = ""
+    wiki_root: Path = field(default_factory=_default_wiki_root)
+
+    @property
+    def current(self) -> SpaceConfig:
+        return self.spaces.setdefault(self.space, SpaceConfig())
+
+    def settings(self) -> Settings:
+        if self.llm is None or self.embeddings is None:
+            raise SetupError("LLM과 임베딩 설정이 필요합니다.")
+        return Settings(
+            llm=self.llm,
+            embeddings=self.embeddings,
+            database_url=self.db_url,
+            wiki_root=self.wiki_root,
+            spaces=self.spaces,
+            mcp=McpConfig(host=self.mcp_host, port=self.mcp_port, space=self.space),
+            database=self.database,
+            github_token=self.github_token,
+            discord_token=self.discord_token,
+            notion_token=self.notion_token,
+            mcp_token=self.mcp_token,
         )
-        existing_password = ""
-        if existing is not None and existing.database.mode == "docker":
-            existing_password = _safe_password(existing_db_url)
-        password = existing_password or secrets.token_urlsafe(24)
-        db_url = database_url(port, password)
-        try:
-            ensure_postgres(port, password)
-            upgrade_database(db_url)
-        except Exception as exc:
-            raise SetupError(f"데이터베이스 준비 실패: {exc}") from exc
-        return DatabaseConfig(mode="docker", port=port), db_url
 
-    db_url = _ask_secret(
-        prompter, "데이터베이스 URL", existing_db_url, fallback=""
+    def env_values(self) -> dict[str, str]:
+        assert self.llm is not None and self.embeddings is not None
+        values = {
+            "SNAKY_LLM__API_KEY": self.llm.api_key,
+            "SNAKY_EMBEDDINGS__API_KEY": self.embeddings.api_key,
+            "SNAKY_DATABASE_URL": self.db_url,
+            "SNAKY_MCP_TOKEN": self.mcp_token,
+        }
+        for key, value in (
+            ("SNAKY_GITHUB_TOKEN", self.github_token),
+            ("SNAKY_DISCORD_TOKEN", self.discord_token),
+            ("SNAKY_NOTION_TOKEN", self.notion_token),
+        ):
+            if value:
+                values[key] = value
+        return values
+
+
+def _load_draft(existing: Settings | None, env: dict[str, str]) -> _Draft:
+    if existing is None:
+        return _Draft(
+            db_url=env.get("SNAKY_DATABASE_URL", ""),
+            github_token=env.get("SNAKY_GITHUB_TOKEN", ""),
+            discord_token=env.get("SNAKY_DISCORD_TOKEN", ""),
+            notion_token=env.get("SNAKY_NOTION_TOKEN", ""),
+            mcp_token=env.get("SNAKY_MCP_TOKEN", ""),
+        )
+
+    def keep(key: str, fallback: str) -> str:
+        return _existing_env_value(env, key, fallback)
+
+    return _Draft(
+        space=existing.mcp.space,
+        spaces={
+            name: config.model_copy(deep=True)
+            for name, config in existing.spaces.items()
+        },
+        llm=existing.llm.model_copy(
+            update={"api_key": keep("SNAKY_LLM__API_KEY", existing.llm.api_key)}
+        ),
+        embeddings=existing.embeddings.model_copy(
+            update={
+                "api_key": keep(
+                    "SNAKY_EMBEDDINGS__API_KEY", existing.embeddings.api_key
+                )
+            }
+        ),
+        database=existing.database.model_copy(),
+        db_url=keep("SNAKY_DATABASE_URL", existing.database_url),
+        github_token=keep("SNAKY_GITHUB_TOKEN", existing.github_token),
+        discord_token=keep("SNAKY_DISCORD_TOKEN", existing.discord_token),
+        notion_token=keep("SNAKY_NOTION_TOKEN", existing.notion_token),
+        mcp_host=existing.mcp.host,
+        mcp_port=existing.mcp.port,
+        mcp_token=keep("SNAKY_MCP_TOKEN", existing.mcp_token),
+        wiki_root=existing.wiki_root,
     )
-    if not db_url:
-        raise SetupError("데이터베이스 URL을 입력하세요.")
+
+
+# ── 모델 ────────────────────────────────────────────────────────────────
+
+
+def _is_embedding_model(name: str) -> bool:
+    return any(word in name.lower() for word in EMBEDDING_NAME_HINTS)
+
+
+def _find_models(base_url: str, api_key: str) -> tuple[str, list[str]]:
+    """모델 목록을 가져온다. `/v1`을 빠뜨린 주소는 붙여서 한 번 더 본다."""
     try:
-        upgrade_database(db_url)
-    except Exception as exc:
-        raise SetupError(f"데이터베이스 마이그레이션 실패: {exc}") from exc
-    port = existing.database.port if existing is not None else 5433
-    return DatabaseConfig(mode="external", port=port), db_url
+        return base_url, discover_models(base_url, api_key)
+    except DiscoveryError as exc:
+        if base_url.endswith("/v1") or exc.status in (401, 403):
+            raise
+        try:
+            return f"{base_url}/v1", discover_models(f"{base_url}/v1", api_key)
+        except DiscoveryError:
+            raise exc from None
+
+
+def _choose_endpoint(
+    prompter: Prompter,
+    label: str,
+    current: EndpointConfig | None,
+    *,
+    url: str = "",
+    ask_url: bool = True,
+    api_key: str = "none",
+    embedding: bool = False,
+) -> EndpointConfig:
+    """주소·키·모델을 정한다. 연결되지 않으면 이유를 보여 주고 다시 묻는다."""
+    default_url = url or (current.base_url if current is not None else "")
+    saved_url, saved_key = default_url, api_key
+    if current is not None:
+        saved_url, saved_key = current.base_url, current.api_key
+    while True:
+        base_url = (
+            _ask_url(prompter, f"{label} base_url", default_url)
+            if ask_url
+            else default_url
+        )
+        # 저장된 키를 다른 서버로 보내지 않도록 주소가 같을 때만 이어 쓴다
+        key = saved_key if base_url.rstrip("/") == saved_url.rstrip("/") else "none"
+        if ask_url or current is not None:
+            key = _ask_secret(prompter, f"{label} API key", key, fallback="none")
+        try:
+            base_url, models = _find_models(base_url, key)
+        except DiscoveryError as exc:
+            models = []
+            reason = exc.hint
+        else:
+            reason = "서버가 모델 목록을 비워서 보냈습니다."
+        if models:
+            break
+        warn(f"{label} 서버를 확인하지 못했습니다. {reason}")
+        if prompter.select(
+            f"{label} 연결 실패",
+            ["주소와 키 다시 입력", "이 주소 그대로 쓰고 모델 이름 직접 입력"],
+        ):
+            model = _ask_text(
+                prompter, f"{label} 모델", current.model if current is not None else ""
+            )
+            return EndpointConfig(base_url=base_url, model=model, api_key=key)
+        default_url, ask_url = base_url, True
+        saved_url, saved_key = base_url, key
+
+    success(f"연결됨, 모델 {len(models)}개")
+    labels = list(models)
+    if (
+        current is not None
+        and current.base_url.rstrip("/") == base_url.rstrip("/")
+        and current.model not in models
+    ):
+        models = [current.model, *models]
+        labels = [f"{current.model} (현재 설정, 서버 목록에 없음)", *labels]
+    if current is not None and current.model in models:
+        default = models.index(current.model)
+    else:
+        default = next(
+            (i for i, name in enumerate(models) if _is_embedding_model(name) == embedding),
+            0,
+        )
+    index = prompter.select(f"{label} 모델", labels, default=default)
+    return EndpointConfig(base_url=base_url, model=models[index], api_key=key)
+
+
+def _setup_llm(prompter: Prompter, draft: _Draft) -> None:
+    heading("LLM", "답변과 위키 작성에 쓸 OpenAI 호환 서버입니다. 예: http://localhost:11434/v1")
+    if draft.llm is None:
+        info("이 컴퓨터에서 실행 중인 서버를 찾는 중…")
+        servers = discover_local_servers()
+        if servers:
+            choices = [f"{server.name} ({server.base_url})" for server in servers]
+            index = prompter.select("LLM 서버", [*choices, "다른 주소 직접 입력"])
+            if index < len(servers):
+                draft.llm = _choose_endpoint(
+                    prompter, "LLM", None, url=servers[index].base_url, ask_url=False
+                )
+                return
+    draft.llm = _choose_endpoint(prompter, "LLM", draft.llm)
+
+
+def _choose_embedding(
+    prompter: Prompter, old: EmbeddingConfig | None, llm: EndpointConfig | None
+) -> EndpointConfig:
+    """임베딩을 돌릴 곳을 고른다."""
+    places: list[str] = []
+    if old is not None:
+        places.insert(0, f"지금 쓰는 서버 ({old.base_url})")
+    elif llm is not None:
+        places.insert(0, f"LLM과 같은 서버 ({llm.base_url})")
+    places.append("다른 서버 주소 입력")
+    place = places[prompter.select("임베딩을 돌릴 곳", places)]
+    if place.startswith("LLM") and llm is not None:
+        return _choose_endpoint(
+            prompter,
+            "임베딩",
+            None,
+            url=llm.base_url,
+            ask_url=False,
+            api_key=llm.api_key,
+            embedding=True,
+        )
+    return _choose_endpoint(prompter, "임베딩", old, embedding=True)
+
+
+def _setup_embeddings(prompter: Prompter, draft: _Draft) -> None:
+    heading("임베딩", "의미 검색에 쓸 모델입니다. LLM과 같은 서버를 써도 됩니다.")
+    old = draft.embeddings
+    chosen = _choose_embedding(prompter, old, draft.llm)
+    dim = probe_embedding_dim(chosen.base_url, chosen.model, chosen.api_key)
+    if dim is not None and dim > 0:
+        success(f"벡터 차원 {dim} 확인")
+    else:
+        warn("임베딩 요청이 실패해 차원을 알아내지 못했습니다. 임베딩 모델이 맞는지 확인하세요.")
+        dim = _ask_positive_int(
+            prompter, "임베딩 차원", str(old.dim) if old is not None else "1024"
+        )
+    if old is not None and (old.model, old.dim) != (chosen.model, dim):
+        warn("이미 쌓인 검색 색인은 이전 모델로 만든 것이라 새 모델과 맞지 않습니다.")
+        warn("전체 재색인 명령은 아직 없어, 바꾼다면 새 DB로 시작해야 합니다.")
+        if not prompter.confirm("그래도 임베딩 모델을 바꿀까요?", default=False):
+            info(f"기존 모델 {old.model}을 유지합니다.")
+            return
+    draft.embeddings = EmbeddingConfig(**chosen.model_dump(), dim=dim)
+
+
+# ── 데이터베이스 ────────────────────────────────────────────────────────
+
+
+def _setup_database(
+    prompter: Prompter, draft: _Draft, *, quick: bool = False
+) -> None:
+    heading("데이터베이스")
+    ask = not quick
+    reuse = draft.database.mode if draft.db_url else None
+    while True:
+        if ask:
+            mode = prompter.select(
+                "데이터베이스 모드",
+                ["Docker로 자동 관리 (권장)", "직접 운영하는 Postgres"],
+                default=0 if draft.database.mode == "docker" else 1,
+            )
+            draft.database.mode = "docker" if mode == 0 else "external"
+            if mode == 0:
+                draft.database.port = _ask_port(
+                    prompter, "Docker 호스트 포트", draft.database.port
+                )
+        if draft.embeddings is not None:
+            use_embedding_dim(draft.embeddings.dim)
+        url = ""
+        try:
+            if draft.database.mode == "docker":
+                saved = _safe_password(draft.db_url) if reuse == "docker" else ""
+                password = saved or draft.docker_password or secrets.token_urlsafe(24)
+                draft.docker_password = password
+                url = database_url(draft.database.port, password)
+                info("Postgres를 준비하는 중… 처음에는 이미지를 받느라 몇 분 걸릴 수 있습니다.")
+                ensure_postgres(draft.database.port, password)
+            else:
+                info("예: postgresql://사용자:비밀번호@호스트:5432/snaky")
+                url = _ask_secret(
+                    prompter,
+                    "데이터베이스 URL",
+                    draft.db_url if reuse == "external" else "",
+                )
+                if not url:
+                    raise SetupError("데이터베이스 URL을 입력하세요.")
+            upgrade_database(url)
+        except Exception as exc:
+            warn(f"데이터베이스 준비 실패: {_mask_password(str(exc), url)}")
+            choice = prompter.select(
+                "데이터베이스 연결 실패",
+                ["다시 시도", "방식이나 포트 바꾸기", "setup 중단"],
+            )
+            if choice == 2:
+                raise SetupError("데이터베이스를 준비하지 못해 중단했습니다.") from exc
+            ask = choice == 1
+            continue
+        draft.db_url = url
+        success("데이터베이스 준비 완료")
+        return
+
+
+# ── 수집할 소스 ─────────────────────────────────────────────────────────
+
+
+def _connect_source[T](
+    prompter: Prompter,
+    name: str,
+    token: str,
+    discover: Callable[[str], T],
+) -> tuple[str, T | None] | None:
+    """토큰을 받아 조회까지 해 본다. 건너뛰면 None, 직접 입력이면 결과 자리가 None이다."""
+    while True:
+        token = _ask_secret(prompter, f"{name} 토큰", token)
+        if token:
+            try:
+                return token, discover(token)
+            except DiscoveryError as exc:
+                warn(f"{name}에 연결하지 못했습니다. {exc.hint}")
+        else:
+            warn(f"토큰이 없으면 {name}을(를) 수집할 수 없습니다.")
+        choices = ["토큰 다시 입력", f"{name} 건너뛰기"]
+        if token:
+            choices.insert(1, "확인하지 않고 직접 입력")
+        choice = choices[prompter.select(f"{name} 연결 실패", choices)]
+        if choice.endswith("건너뛰기"):
+            return None
+        if choice.startswith("확인하지"):
+            return token, None
+
+
+def _pick_from(
+    prompter: Prompter,
+    label: str,
+    options: list[tuple[str, str]],
+    current: list[str],
+    manual: Callable[[list[str]], list[str]],
+) -> list[str]:
+    """찾은 목록에서 고르고, 목록에 없는 것은 직접 입력받는다."""
+    if not options:
+        return manual(current)
+    values = [value for value, _ in options]
+    missing = [value for value in current if value not in values]
+    while True:
+        picked = prompter.select_many(
+            label,
+            [*(text for _, text in options), "목록에 없는 것 직접 입력"],
+            defaults=[i for i, value in enumerate(values) if value in current]
+            + ([len(values)] if missing else []),
+        )
+        chosen = [values[index] for index in picked if index < len(values)]
+        if len(values) in picked:
+            chosen += manual(missing)
+        if chosen:
+            return list(dict.fromkeys(chosen))
+        warn(f"{label}을(를) 하나 이상 고르세요.")
+
+
+def _setup_github(prompter: Prompter, draft: _Draft) -> None:
+    heading("GitHub", "토큰 만들기: https://github.com/settings/personal-access-tokens")
+    info("읽기 권한이면 됩니다: Contents, Issues, Pull requests, Discussions")
+    old = draft.current.github
+    connected = _connect_source(
+        prompter, "GitHub", draft.github_token, discover_github_repos
+    )
+    if connected is None:
+        return
+    draft.github_token, repos = connected
+    picked = _pick_from(
+        prompter,
+        "GitHub 레포",
+        [(repo, repo) for repo in repos or []],
+        old.repos if old is not None else [],
+        lambda current: _ask_list(
+            prompter, "GitHub 레포", current, _parse_repo, "owner/repo"
+        ),
+    )
+    draft.current.github = GitHubSpace(
+        repos=picked, poll_seconds=old.poll_seconds if old is not None else 300
+    )
+    success(f"GitHub 레포 {len(picked)}개")
+
+
+def _check_discord_app(token: str) -> DiscordApp | None:
+    try:
+        app = discover_discord_app(token)
+    except DiscoveryError:
+        return None
+    if not app.message_content:
+        warn("Message Content Intent가 꺼져 있어 봇이 메시지를 읽지 못합니다.")
+        warn(f"켜기: https://discord.com/developers/applications/{app.id}/bot")
+    return app
+
+
+def _setup_discord(prompter: Prompter, draft: _Draft) -> None:
+    heading("Discord", "봇 만들기: https://discord.com/developers/applications")
+    old = draft.current.discord
+    connected = _connect_source(
+        prompter, "Discord", draft.discord_token, discover_discord_guilds
+    )
+    if connected is None:
+        return
+    draft.discord_token, guilds = connected
+
+    if guilds is not None:
+        app = _check_discord_app(draft.discord_token)
+        while not guilds:
+            warn("봇이 들어가 있는 서버가 없습니다.")
+            if app is not None:
+                info(f"초대 링크: {app.invite_url}")
+            if prompter.select(
+                "Discord 서버 없음", ["초대했으니 다시 찾기", "Discord 건너뛰기"]
+            ):
+                return
+            try:
+                guilds = discover_discord_guilds(draft.discord_token)
+            except DiscoveryError as exc:
+                warn(exc.hint)
+
+    channels: list[DiscordChannel] = []
+    if guilds:
+        default = next(
+            (
+                index
+                for index, guild in enumerate(guilds)
+                if old is not None and guild.id == old.guild_id
+            ),
+            0,
+        )
+        guild_id = guilds[
+            prompter.select(
+                "Discord 서버", [guild.name for guild in guilds], default=default
+            )
+        ].id
+        try:
+            channels = discover_discord_channels(draft.discord_token, guild_id)
+        except DiscoveryError as exc:
+            warn(f"채널 목록을 가져오지 못했습니다. {exc.hint}")
+    else:
+        guild_id = _ask_positive_int(
+            prompter, "Discord guild_id", str(old.guild_id) if old is not None else ""
+        )
+
+    current = old.channels if old is not None and old.guild_id == guild_id else []
+    if channels:
+        names = list(dict.fromkeys(channel.name for channel in channels))
+        while not (
+            picked := prompter.select_many(
+                "Discord 채널",
+                [f"#{name}" for name in names],
+                defaults=[i for i, name in enumerate(names) if name in current],
+            )
+        ):
+            warn("Discord 채널을 하나 이상 고르세요.")
+        current = [names[index] for index in picked]
+    else:
+        current = _ask_list(
+            prompter,
+            "Discord 채널 이름",
+            current,
+            lambda name: name.removeprefix("#") or None,
+            "general, backend",
+        )
+    draft.current.discord = DiscordSpace(guild_id=guild_id, channels=current)
+    success(f"Discord 채널 {len(current)}개")
+
+
+def _setup_notion(prompter: Prompter, draft: _Draft) -> None:
+    heading("Notion", "통합 만들기: https://www.notion.so/profile/integrations")
+    info("수집할 페이지의 ⋯ 메뉴 → 연결에서 통합을 추가해야 목록에 나옵니다.")
+    old = draft.current.notion
+    connected = _connect_source(
+        prompter, "Notion", draft.notion_token, discover_notion_targets
+    )
+    if connected is None:
+        return
+    draft.notion_token, found = connected
+    targets = found or []
+    if found is not None and not found:
+        warn("통합에 공유된 페이지가 없습니다. 링크를 넣으면 저장은 되지만, 연결을 추가해야 수집됩니다.")
+
+    def ask(label: str) -> Callable[[list[str]], list[str]]:
+        return lambda current: _ask_list(
+            prompter, label, current, _parse_notion_id, "페이지 링크 또는 32자리 ID"
+        )
+
+    roots = _pick_from(
+        prompter,
+        "Notion 루트 페이지",
+        [
+            (target.id, f"{target.title}{' [DB]' if target.is_database else ''}")
+            for target in targets
+        ],
+        old.roots if old is not None else [],
+        ask("Notion 루트 페이지"),
+    )
+    meetings = old.meeting_databases if old is not None else []
+    databases = [target for target in targets if target.is_database]
+    if databases:
+        known = [database.id for database in databases]
+        picked = prompter.select_many(
+            "회의록 DB (없으면 그냥 Enter)",
+            [database.title for database in databases],
+            defaults=[i for i, value in enumerate(known) if value in meetings],
+        )
+        meetings = [value for value in meetings if value not in known] + [
+            known[index] for index in picked
+        ]
+    elif prompter.confirm("회의록 DB를 따로 지정할까요?", default=bool(meetings)):
+        meetings = ask("Notion 회의록 DB")(meetings)
+    else:
+        meetings = []
+    draft.current.notion = NotionSpace(
+        roots=roots,
+        meeting_databases=meetings,
+        poll_seconds=old.poll_seconds if old is not None else 600,
+    )
+    success(f"Notion 루트 {len(roots)}개, 회의록 DB {len(meetings)}개")
+
+
+def _setup_sources(prompter: Prompter, draft: _Draft) -> None:
+    heading("수집할 소스", "고른 채널·레포·페이지만 수집합니다.")
+    space = draft.current
+    configured = [space.github, space.discord, space.notion]
+    picked = prompter.select_many(
+        "수집할 소스",
+        ["GitHub", "Discord", "Notion"],
+        defaults=[i for i, config in enumerate(configured) if config is not None],
+    )
+    if 0 in picked:
+        _setup_github(prompter, draft)
+    else:
+        space.github = None
+    if 1 in picked:
+        _setup_discord(prompter, draft)
+    else:
+        space.discord = None
+    if 2 in picked:
+        _setup_notion(prompter, draft)
+    else:
+        space.notion = None
+    if not any((space.github, space.discord, space.notion)):
+        warn("수집할 소스가 없습니다. 나중에 `snaky setup github`처럼 추가할 수 있습니다.")
+
+
+# ── MCP·위키 ────────────────────────────────────────────────────────────
+
+
+def _setup_mcp(prompter: Prompter, draft: _Draft) -> None:
+    heading("MCP 서버와 위키", "Claude Code 같은 도구가 이 주소로 접속합니다.")
+    hosts = ["0.0.0.0", "127.0.0.1"]
+    labels = ["같은 네트워크의 팀원도 (0.0.0.0)", "이 컴퓨터에서만 (127.0.0.1)"]
+    if draft.mcp_host not in hosts:
+        hosts.append(draft.mcp_host)
+        labels.append(f"현재 설정 ({draft.mcp_host})")
+    index = prompter.select(
+        "MCP 접속 허용 범위",
+        [*labels, "다른 주소 직접 입력"],
+        default=hosts.index(draft.mcp_host),
+    )
+    draft.mcp_host = (
+        hosts[index]
+        if index < len(hosts)
+        else _ask_text(prompter, "MCP host", draft.mcp_host)
+    )
+    draft.mcp_port = _ask_port(prompter, "MCP port", draft.mcp_port)
+    label = (
+        f"MCP 토큰{KEEP_SUFFIX}" if draft.mcp_token else "MCP 토큰 (비우면 자동 생성)"
+    )
+    raw = prompter.text(label, default="", hide=True).strip()
+    if raw:
+        draft.mcp_token = raw
+    draft.wiki_root = Path(
+        _ask_text(prompter, "wiki_root", str(draft.wiki_root))
+    ).expanduser()
+
+
+# ── 흐름 ────────────────────────────────────────────────────────────────
+
+_SECTIONS: dict[str, Callable[[Prompter, _Draft], None]] = {
+    "llm": _setup_llm,
+    "embeddings": _setup_embeddings,
+    "database": _setup_database,
+    "github": _setup_github,
+    "discord": _setup_discord,
+    "notion": _setup_notion,
+    "mcp": _setup_mcp,
+}
+SECTION_NAMES = tuple(_SECTIONS)
+_SOURCE_SECTIONS = ("github", "discord", "notion")
+_CHECK_SECTIONS = {
+    "DB": "database",
+    "chat": "llm",
+    "embeddings": "embeddings",
+    "wiki_root": "mcp",
+}
+
+
+def _choose_space(prompter: Prompter, draft: _Draft) -> None:
+    names = list(draft.spaces)
+    if len(names) < 2:
+        draft.space = _ask_text(prompter, "space 이름", draft.space)
+        return
+    index = prompter.select(
+        "관리할 space",
+        [*names, "새 space"],
+        default=names.index(draft.space) if draft.space in names else 0,
+    )
+    draft.space = (
+        names[index]
+        if index < len(names)
+        else _ask_text(prompter, "새 space 이름")
+    )
+
+
+def _section_menu(draft: _Draft) -> list[str]:
+    """재설정 메뉴. 지금 값을 함께 보여 주되 비밀 값은 넣지 않는다."""
+    space = draft.current
+    assert draft.llm is not None and draft.embeddings is not None
+    values = {
+        "llm": draft.llm.model,
+        "embeddings": f"{draft.embeddings.model} ({draft.embeddings.dim}차원)",
+        "database": "Docker" if draft.database.mode == "docker" else "외부 Postgres",
+        "github": ", ".join(space.github.repos) if space.github else "꺼짐",
+        "discord": (
+            ", ".join(f"#{name}" for name in space.discord.channels)
+            if space.discord
+            else "꺼짐"
+        ),
+        "notion": f"루트 {len(space.notion.roots)}개" if space.notion else "꺼짐",
+        "mcp": f"{draft.mcp_host}:{draft.mcp_port}",
+    }
+    return [f"{name}: {values[name]}" for name in SECTION_NAMES]
+
+
+type _Step = Callable[[Prompter, _Draft], None]
+
+
+def _restore(draft: _Draft, snapshot: _Draft) -> None:
+    saved = deepcopy(snapshot)
+    for item in fields(_Draft):
+        if item.name != "docker_password":
+            setattr(draft, item.name, getattr(saved, item.name))
+
+
+def _run_steps(prompter: Prompter, draft: _Draft, steps: list[_Step]) -> bool:
+    """단계를 차례로 실행한다. 첫 질문에서 뒤로 가면 draft를 되돌리고 False."""
+    snapshots: dict[int, _Draft] = {}
+    answered: dict[int, list[tuple[str, Any]]] = {}
+    replay: list[tuple[str, Any]] = []
+    index = 0
+    while index < len(steps):
+        snapshots[index] = deepcopy(draft)
+        recorder = ReplayPrompter(prompter, replay)
+        try:
+            steps[index](recorder, draft)
+        except (GoBack, KeyboardInterrupt):
+            # DB 준비 중에 누른 Ctrl+C도 직전 질문으로 돌린다
+            answers = recorder.answers
+            _restore(draft, snapshots[index])
+            while not answers:
+                index -= 1
+                if index < 0:
+                    return False
+                answers = answered[index]
+                _restore(draft, snapshots[index])
+            replay = answers[:-1]
+        else:
+            answered[index] = recorder.answers
+            replay = []
+            index += 1
+        finally:
+            set_quiet(False)
+    return True
+
+
+def _all_steps(*, quick: bool) -> list[_Step]:
+    if quick:
+        return [
+            _setup_llm,
+            _setup_embeddings,
+            lambda prompter, draft: _setup_database(prompter, draft, quick=True),
+            _setup_sources,
+        ]
+    return [
+        _choose_space,
+        _setup_llm,
+        _setup_embeddings,
+        _setup_database,
+        _setup_sources,
+        _setup_mcp,
+    ]
+
+
+def _section_steps(draft: _Draft, section: str) -> list[_Step]:
+    if section in _SOURCE_SECTIONS and len(draft.spaces) > 1:
+        return [_choose_space, _SECTIONS[section]]
+    return [_SECTIONS[section]]
+
+
+def _first_setup(prompter: Prompter, draft: _Draft) -> None:
+    """처음 설정한다. 첫 질문에서 뒤로 가면 GoBack이 그대로 나간다."""
+    while True:
+        mode = prompter.select(
+            "설정 방식",
+            [
+                "빠른 설정 (권장): 모델과 소스만 고르고 나머지는 기본값",
+                "전체 설정: 모든 항목을 직접 정하기",
+            ],
+        )
+        if _run_steps(prompter, draft, _all_steps(quick=mode == 0)):
+            return
+
+
+def _change_setup(prompter: Prompter, draft: _Draft, section: str | None) -> None:
+    """메뉴에서 고른 부분을 바꾼다. 메뉴에서 뒤로 가면 GoBack이 그대로 나간다."""
+    if section is not None and _run_steps(
+        prompter, draft, _section_steps(draft, section)
+    ):
+        return
+    while True:
+        index = prompter.select(
+            "무엇을 바꿀까요?",
+            ["전체를 차례로 확인 (Enter로 현재 값 유지)", *_section_menu(draft)],
+        )
+        steps = (
+            _all_steps(quick=False)
+            if index == 0
+            else _section_steps(draft, SECTION_NAMES[index - 1])
+        )
+        if _run_steps(prompter, draft, steps):
+            return
+
+
+def _wants_fix(prompter: Prompter, section: str) -> bool:
+    try:
+        return prompter.confirm(f"{section} 설정을 지금 고칠까요?", default=True)
+    except GoBack:
+        return False
+
+
+def _save(draft: _Draft, config_path: Path, env_path: Path) -> Settings:
+    if not draft.mcp_token:
+        draft.mcp_token = secrets.token_urlsafe(MCP_TOKEN_GENERATED_LENGTH)
+    settings = draft.settings()
+    write_setup_files(config_path, env_path, settings, draft.env_values())
+    return settings
+
+
+def _run_checks(settings: Settings) -> list[Check]:
+    heading("연결 점검")
+    try:
+        checks = asyncio.run(run_doctor(settings))
+    except KeyboardInterrupt:
+        warn("점검을 건너뜁니다. 설정은 이미 저장했습니다.")
+        return []
+    except Exception as exc:  # noqa: BLE001 — 점검 실패로 저장을 취소하지 않는다
+        checks = [Check(name="doctor", ok=False, detail=str(exc))]
+    for item in checks:
+        (success if item.ok else warn)(f"{item.name}: {item.detail}")
+    return checks
 
 
 def run_setup(
-    prompter: Prompter | None = None, *, check: bool = True
+    prompter: Prompter | None = None,
+    *,
+    section: str | None = None,
+    check: bool = True,
 ) -> SetupResult:
-    """대화형 setup을 실행하고 설정 파일을 쓴 뒤 점검한다."""
-    active = prompter if prompter is not None else TyperPrompter()
+    """대화형 setup을 실행하고 설정 파일을 쓴 뒤 점검한다.
+
+    section을 주면 그 부분만 다시 설정한다. 설정이 아직 없으면 전체를 진행한다.
+    첫 질문이나 재설정 메뉴에서 뒤로 가면 아무것도 저장하지 않고 GoBack을 낸다.
+    """
+    if section is not None and section not in _SECTIONS:
+        raise SetupError(
+            f"알 수 없는 항목: {section} (가능: {', '.join(SECTION_NAMES)})"
+        )
+    active = prompter if prompter is not None else default_prompter()
     config_path = resolve_config_path()
     env_path = config_path.parent / ".env"
     try:
         existing: Settings | None = load_settings(config_path)
     except Exception:  # noqa: BLE001 — 설정이 없거나 깨졌으면 첫 실행으로 본다
         existing = None
-    existing_env = _read_env(env_path)
+    draft = _load_draft(existing, _read_env(env_path))
+    info("이전 질문으로: ← 뒤로, Esc, Ctrl+C")
 
-    github_token = _existing_env_value(
-        existing_env,
-        "SNAKY_GITHUB_TOKEN",
-        existing.github_token if existing is not None else "",
-    )
-    discord_token = _existing_env_value(
-        existing_env,
-        "SNAKY_DISCORD_TOKEN",
-        existing.discord_token if existing is not None else "",
-    )
-    notion_token = _existing_env_value(
-        existing_env,
-        "SNAKY_NOTION_TOKEN",
-        existing.notion_token if existing is not None else "",
-    )
-    mcp_token = _existing_env_value(
-        existing_env,
-        "SNAKY_MCP_TOKEN",
-        existing.mcp_token if existing is not None else "",
-    )
-    existing_db_url = _existing_env_value(
-        existing_env,
-        "SNAKY_DATABASE_URL",
-        existing.database_url if existing is not None else "",
-    )
-
-    existing_space_names = list(existing.spaces) if existing is not None else []
-    if len(existing_space_names) > 1:
-        choices = [*existing_space_names, "새 space"]
-        current_space = existing.mcp.space if existing is not None else ""
-        default_index = (
-            choices.index(current_space)
-            if current_space in existing_space_names
-            else 0
-        )
-        index = _pick_index(active, "관리할 space", choices, default_index)
-        if index == len(existing_space_names):
-            space_name = _ask_text(active, "새 space 이름", "")
-        else:
-            space_name = choices[index]
+    if existing is None:
+        if config_path.exists():
+            warn("기존 설정 파일을 읽지 못해 처음부터 다시 만듭니다.")
+            warn(f"저장할 때 이전 파일을 {config_path.name}.bak으로 남깁니다.")
+        elif section is not None:
+            info("아직 설정이 없어 전체 setup을 진행합니다.")
+        _first_setup(active, draft)
     else:
-        default_space = (
-            existing.mcp.space if existing is not None else "default"
-        )
-        space_name = _ask_text(active, "space 이름", default_space)
-    old_space = (
-        existing.spaces.get(space_name) if existing is not None else None
-    )
+        _change_setup(active, draft, section)
 
-    default_llm_url = existing.llm.base_url if existing is not None else ""
-    llm_url = _ask_text(active, "LLM base_url", default_llm_url)
-    existing_llm_key = _existing_env_value(
-        existing_env,
-        "SNAKY_LLM__API_KEY",
-        existing.llm.api_key if existing is not None else "",
-    )
-    llm_api_key = _ask_secret(
-        active, "LLM API key", existing_llm_key, fallback="none"
-    )
-    existing_llm_model = existing.llm.model if existing is not None else ""
-    llm_model = _choose_model(
-        active, "LLM 모델", llm_url, llm_api_key, existing_llm_model
-    )
-
-    if existing is not None:
-        default_emb_url = existing.embeddings.base_url
-        existing_emb_key = _existing_env_value(
-            existing_env, "SNAKY_EMBEDDINGS__API_KEY", existing.embeddings.api_key
-        )
-        emb_key_fallback = existing.embeddings.api_key
-        default_emb_model = existing.embeddings.model
-        default_dim = str(existing.embeddings.dim)
-    else:
-        default_emb_url = llm_url
-        existing_emb_key = _existing_env_value(
-            existing_env, "SNAKY_EMBEDDINGS__API_KEY", ""
-        )
-        emb_key_fallback = llm_api_key
-        default_emb_model = ""
-        default_dim = "1024"
-    emb_url = _ask_text(active, "임베딩 base_url", default_emb_url)
-    emb_api_key = _ask_secret(
-        active,
-        "임베딩 API key",
-        existing_emb_key,
-        fallback=emb_key_fallback,
-    )
-    emb_model = _choose_model(
-        active, "임베딩 모델", emb_url, emb_api_key, default_emb_model
-    )
-    try:
-        probed_dim = probe_embedding_dim(emb_url, emb_model, emb_api_key)
-    except Exception:  # noqa: BLE001 — 감지 실패 시 직접 입력으로 넘어간다
-        probed_dim = None
-    if probed_dim is not None and probed_dim > 0:
-        emb_dim = probed_dim
-    else:
-        dim_raw = _ask_text(active, "임베딩 차원", default_dim)
-        emb_dim = _parse_int(dim_raw, "임베딩 차원", minimum=1)
-
-    use_embedding_dim(emb_dim)
-    database, db_url = _prepare_database(active, existing, existing_db_url)
-
-    old_github = old_space.github if old_space is not None else None
-    old_discord = old_space.discord if old_space is not None else None
-    old_notion = old_space.notion if old_space is not None else None
-
-    github_config: GitHubSpace | None = None
-    if active.confirm("GitHub 소스 설정", default=old_github is not None):
-        github_token = _ask_secret(
-            active, "GitHub 토큰", github_token, fallback=""
-        )
-        default_repos = ",".join(old_github.repos) if old_github is not None else ""
-        raw_repos = active.text(
-            "GitHub 레포 (쉼표 구분)", default=default_repos
-        ).strip()
-        repos = _parse_csv(raw_repos or default_repos)
-        if not repos:
-            raise SetupError("GitHub 레포를 하나 이상 입력하세요.")
-        github_config = GitHubSpace(
-            repos=repos,
-            poll_seconds=old_github.poll_seconds if old_github is not None else 300,
-        )
-
-    discord_config: DiscordSpace | None = None
-    if active.confirm("Discord 소스 설정", default=old_discord is not None):
-        discord_token = _ask_secret(
-            active, "Discord 토큰", discord_token, fallback=""
-        )
-        guilds: list[DiscordGuild] | None = None
-        if discord_token:
-            try:
-                discovered_guilds = discover_discord_guilds(discord_token)
-                if discovered_guilds:
-                    guilds = discovered_guilds
-            except Exception:  # noqa: BLE001 — 조회 실패 시 수동 입력
-                guilds = None
-        if guilds is not None:
-            guild_choices = [f"{guild.name} ({guild.id})" for guild in guilds]
-            default_guild_index = next(
-                (
-                    index
-                    for index, guild in enumerate(guilds)
-                    if old_discord is not None
-                    and guild.id == old_discord.guild_id
-                ),
-                0,
-            )
-            guild = guilds[
-                _pick_index(active, "Discord 서버", guild_choices, default_guild_index)
-            ]
-            guild_id = guild.id
-            discovered_channels: list[DiscordChannel] | None = None
-            try:
-                found_channels = discover_discord_channels(
-                    discord_token, guild_id
-                )
-                if found_channels:
-                    discovered_channels = found_channels
-            except Exception:  # noqa: BLE001 — 조회 실패 시 수동 입력
-                discovered_channels = None
-            if discovered_channels is not None:
-                channel_choices = [
-                    channel.name for channel in discovered_channels
-                ]
-                default_channels = [
-                    index
-                    for index, name in enumerate(channel_choices)
-                    if old_discord is not None
-                    and name in old_discord.channels
-                ]
-                channel_names = _pick_many(
-                    active,
-                    "Discord 채널",
-                    channel_choices,
-                    default_channels or None,
-                )
-            else:
-                channel_names = _manual_channels(
-                    active,
-                    old_discord.channels if old_discord is not None else None,
-                )
-        else:
-            guild_default = (
-                str(old_discord.guild_id) if old_discord is not None else ""
-            )
-            guild_raw = _ask_text(active, "Discord guild_id", guild_default)
-            guild_id = _parse_int(
-                guild_raw, "Discord guild_id", minimum=1
-            )
-            channel_names = _manual_channels(
-                active,
-                old_discord.channels if old_discord is not None else None,
-            )
-        discord_config = DiscordSpace(guild_id=guild_id, channels=channel_names)
-
-    notion_config: NotionSpace | None = None
-    if active.confirm("Notion 소스 설정", default=old_notion is not None):
-        notion_token = _ask_secret(
-            active, "Notion 토큰", notion_token, fallback=""
-        )
-        default_roots = (
-            ",".join(old_notion.roots) if old_notion is not None else ""
-        )
-        raw_roots = active.text(
-            "Notion 루트 페이지 ID (쉼표 구분)", default=default_roots
-        ).strip()
-        roots = _parse_csv(raw_roots or default_roots)
-        if not roots:
-            raise SetupError("Notion 루트 페이지 ID를 하나 이상 입력하세요.")
-        default_meeting = (
-            ",".join(old_notion.meeting_databases)
-            if old_notion is not None
-            else ""
-        )
-        raw_meeting = active.text(
-            "Notion 회의록 DB ID (쉼표 구분)", default=default_meeting
-        ).strip()
-        meeting_databases = _parse_csv(raw_meeting or default_meeting)
-        notion_config = NotionSpace(
-            roots=roots,
-            meeting_databases=meeting_databases,
-            poll_seconds=old_notion.poll_seconds if old_notion is not None else 600,
-        )
-
-    default_host = existing.mcp.host if existing is not None else "0.0.0.0"
-    mcp_host = _ask_text(active, "MCP host", default_host)
-    default_port = existing.mcp.port if existing is not None else 8765
-    mcp_port = _parse_int(
-        _ask_text(active, "MCP port", str(default_port)),
-        "MCP port",
-        minimum=1,
-        maximum=65535,
-    )
-    mcp_token_label = (
-        f"MCP 토큰{KEEP_SUFFIX}" if mcp_token else "MCP 토큰 (비우면 자동 생성)"
-    )
-    raw_mcp_token = active.text(
-        mcp_token_label, default="", hide=True
-    ).strip()
-    if raw_mcp_token:
-        mcp_token = raw_mcp_token
-    elif not mcp_token:
-        mcp_token = secrets.token_urlsafe(MCP_TOKEN_GENERATED_LENGTH)
-
-    default_wiki = existing.wiki_root if existing is not None else _default_wiki_root()
-    wiki_value = _ask_text(active, "wiki_root", str(default_wiki))
-    wiki_root = Path(wiki_value).expanduser()
-
-    spaces: dict[str, SpaceConfig] = {}
-    if existing is not None:
-        spaces = {
-            name: config.model_copy(deep=True)
-            for name, config in existing.spaces.items()
-        }
-    spaces[space_name] = SpaceConfig(
-        github=github_config,
-        discord=discord_config,
-        notion=notion_config,
-    )
-
-    settings = Settings(
-        llm=EndpointConfig(
-            base_url=llm_url, model=llm_model, api_key=llm_api_key
+    settings = _save(draft, config_path, env_path)
+    checks = _run_checks(settings) if check else []
+    while broken := next(
+        (
+            _CHECK_SECTIONS[item.name]
+            for item in checks
+            if not item.ok and item.name in _CHECK_SECTIONS
         ),
-        embeddings=EmbeddingConfig(
-            base_url=emb_url,
-            model=emb_model,
-            dim=emb_dim,
-            api_key=emb_api_key,
-        ),
-        database_url=db_url,
-        wiki_root=wiki_root,
-        spaces=spaces,
-        mcp=McpConfig(host=mcp_host, port=mcp_port, space=space_name),
-        database=database,
-        github_token=github_token,
-        discord_token=discord_token,
-        notion_token=notion_token,
-        mcp_token=mcp_token,
-    )
-
-    env_values: dict[str, str] = {
-        "SNAKY_LLM__API_KEY": llm_api_key,
-        "SNAKY_EMBEDDINGS__API_KEY": emb_api_key,
-        "SNAKY_DATABASE_URL": db_url,
-        "SNAKY_MCP_TOKEN": mcp_token,
-    }
-    for key, value in (
-        ("SNAKY_GITHUB_TOKEN", github_token),
-        ("SNAKY_DISCORD_TOKEN", discord_token),
-        ("SNAKY_NOTION_TOKEN", notion_token),
+        None,
     ):
-        if value:
-            env_values[key] = value
-
-    write_setup_files(config_path, env_path, settings, env_values)
-
-    checks: list[Check] = []
-    if check:
-        try:
-            checks = asyncio.run(run_doctor(settings))
-        except Exception as exc:  # noqa: BLE001 — 점검 실패로 저장을 취소하지 않는다
-            checks = [Check(name="doctor", ok=False, detail=str(exc))]
+        if not _wants_fix(active, broken):
+            break
+        if not _run_steps(active, draft, _section_steps(draft, broken)):
+            continue
+        settings = _save(draft, config_path, env_path)
+        checks = _run_checks(settings)
     return SetupResult(
         config_path=config_path,
         env_path=env_path,
         settings=settings,
         checks=checks,
-        mcp_token=mcp_token,
+        mcp_token=draft.mcp_token,
     )

@@ -22,6 +22,7 @@ from snaky.config import (
 )
 from snaky.core.doctor import Check
 from snaky.setup import SetupError, SetupResult
+from snaky.setup_prompt import GoBack
 
 runner = CliRunner()
 
@@ -142,21 +143,64 @@ def test_bare_snaky_with_tty_and_no_config_starts_setup(
     setup_result = _make_setup_result(tmp_path)
     calls: list[bool] = []
 
-    def fake_run_setup() -> SetupResult:
+    def fake_run_setup(section: str | None = None) -> SetupResult:
         calls.append(True)
         return setup_result
 
     monkeypatch.setattr(cli, "run_setup", fake_run_setup)
 
-    result = runner.invoke(app, [])
+    result = runner.invoke(app, [], input="n\n")
 
     assert result.exit_code == 0
     assert calls == [True]
-    assert "setup" in result.output
+    assert "지금 서버를 시작할까요?" in result.output
     assert "설정 저장" in result.output
 
 
-def test_bare_snaky_with_config_runs_serve(
+@pytest.mark.parametrize(
+    ("checks_ok", "answer", "started"),
+    [(True, "y\n", True), (True, "n\n", False), (False, "", False)],
+)
+def test_first_setup_offers_to_start_server_only_when_checks_pass(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    checks_ok: bool,
+    answer: str,
+    started: bool,
+) -> None:
+    monkeypatch.setenv("SNAKY_HOME", str(tmp_path))
+    monkeypatch.delenv("SNAKY_CONFIG", raising=False)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    setup_result = _make_setup_result(tmp_path)
+    setup_result.checks = [Check(name="DB", ok=checks_ok, detail="-")]
+    monkeypatch.setattr(cli, "run_setup", lambda section=None: setup_result)
+    calls: list[bool] = []
+    monkeypatch.setattr(cli, "_start_server", lambda: calls.append(True))
+
+    result = runner.invoke(app, [], input=answer)
+
+    assert result.exit_code == 0
+    assert bool(calls) is started
+
+
+def test_setup_command_passes_section(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    received: list[str | None] = []
+
+    def fake_run_setup(section: str | None = None) -> SetupResult:
+        received.append(section)
+        return _make_setup_result(tmp_path)
+
+    monkeypatch.setattr(cli, "run_setup", fake_run_setup)
+
+    result = runner.invoke(app, ["setup", "discord"])
+
+    assert result.exit_code == 0
+    assert received == ["discord"]
+
+
+def test_bare_snaky_with_config_and_no_tty_runs_serve(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setenv("SNAKY_HOME", str(tmp_path))
@@ -171,11 +215,66 @@ def test_bare_snaky_with_config_runs_serve(
     assert calls == [True]
 
 
+@pytest.mark.parametrize(
+    ("answers", "events"),
+    [
+        ("1\n", ["serve"]),
+        ("\n", ["serve"]),
+        ("2\ny\n", ["setup", "serve"]),
+        ("2\nn\n", ["setup"]),
+        ("3\n", []),
+        ("", []),
+    ],
+)
+def test_bare_snaky_with_config_asks_serve_or_setup(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answers: str, events: list[str]
+) -> None:
+    monkeypatch.setenv("SNAKY_HOME", str(tmp_path))
+    monkeypatch.delenv("SNAKY_CONFIG", raising=False)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    (tmp_path / "snaky.yaml").write_text("llm: {}\n", encoding="utf-8")
+    seen: list[str] = []
+
+    def fake_run_setup(section: str | None = None) -> SetupResult:
+        seen.append("setup")
+        return _make_setup_result(tmp_path)
+
+    monkeypatch.setattr(cli, "run_setup", fake_run_setup)
+    monkeypatch.setattr(cli, "_start_server", lambda: seen.append("serve"))
+
+    result = runner.invoke(app, [], input=answers)
+
+    assert result.exit_code == 0, result.output
+    assert seen == events
+
+
+def test_back_from_settings_returns_to_start_menu(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.setenv("SNAKY_HOME", str(tmp_path))
+    monkeypatch.delenv("SNAKY_CONFIG", raising=False)
+    monkeypatch.setattr(cli, "_stdin_is_tty", lambda: True)
+    (tmp_path / "snaky.yaml").write_text("llm: {}\n", encoding="utf-8")
+
+    def go_back(section: str | None = None) -> SetupResult:
+        raise GoBack
+
+    monkeypatch.setattr(cli, "run_setup", go_back)
+    started: list[bool] = []
+    monkeypatch.setattr(cli, "_start_server", lambda: started.append(True))
+
+    result = runner.invoke(app, [], input="2\n1\n")
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("무엇을 할까요?") == 2
+    assert started == [True]
+
+
 def test_setup_command_prints_summary(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     setup_result = _make_setup_result(tmp_path)
-    monkeypatch.setattr(cli, "run_setup", lambda: setup_result)
+    monkeypatch.setattr(cli, "run_setup", lambda section=None: setup_result)
 
     result = runner.invoke(app, ["setup"])
 
@@ -194,7 +293,7 @@ def test_setup_command_prints_summary(
 def test_setup_command_keyboard_interrupt_exits_1(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def interrupt() -> SetupResult:
+    def interrupt(section: str | None = None) -> SetupResult:
         raise KeyboardInterrupt
 
     monkeypatch.setattr(cli, "run_setup", interrupt)
@@ -208,7 +307,7 @@ def test_setup_command_keyboard_interrupt_exits_1(
 def test_setup_command_reports_setup_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def fail() -> SetupResult:
+    def fail(section: str | None = None) -> SetupResult:
         raise SetupError("입력 오류")
 
     monkeypatch.setattr(cli, "run_setup", fail)

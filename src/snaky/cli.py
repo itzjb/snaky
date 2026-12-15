@@ -29,7 +29,14 @@ from snaky.log import configure_logging
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 from snaky.serve.supervisor import ensure_mcp_port_available, serve_all
-from snaky.setup import SetupError, SetupResult, format_setup_summary, run_setup
+from snaky.setup import (
+    SECTION_NAMES,
+    SetupError,
+    SetupResult,
+    format_setup_summary,
+    run_setup,
+)
+from snaky.setup_prompt import GoBack, default_prompter
 from snaky.status import collect_status
 
 app = typer.Typer(
@@ -110,16 +117,18 @@ def _load_settings_or_exit() -> Settings:
     return settings
 
 
-def _run_setup() -> None:
+def _run_setup(section: str | None = None) -> SetupResult:
     try:
-        result: SetupResult = run_setup()
+        result = run_setup(section=section)
     except (KeyboardInterrupt, ClickAbort, typer.Abort):
         typer.echo("설정이 취소되었습니다.", err=True)
         raise typer.Exit(1) from None
     except SetupError as exc:
         typer.echo(f"setup 실패: {exc}", err=True)
         raise typer.Exit(1) from exc
+    typer.echo("")
     typer.echo(format_setup_summary(result))
+    return result
 
 
 def _source_names(settings: Settings) -> str:
@@ -161,28 +170,68 @@ def _root(
 ) -> None:
     if ctx.invoked_subcommand is not None:
         return
-    if resolve_config_path().exists():
-        serve()
-        return
+    configured = resolve_config_path().exists()
     if not _stdin_is_tty():
+        # systemd·Docker처럼 물어볼 사람이 없으면 바로 서빙한다
+        if configured:
+            serve()
+            return
         typer.echo("snaky 설정이 없습니다. `snaky setup`을 실행하세요.", err=True)
         raise typer.Exit(1)
     open_screen(_version())
-    typer.echo("snaky 설정이 필요합니다. setup을 시작합니다.")
-    _run_setup()
+    while True:
+        if configured:
+            try:
+                choice = default_prompter(back=False).select(
+                    "무엇을 할까요?", ["서버 시작", "설정 바꾸기", "종료"]
+                )
+            except (GoBack, KeyboardInterrupt, ClickAbort, typer.Abort):
+                return
+            if choice == 2:
+                return
+            if choice == 0:
+                _start_server()
+                return
+        try:
+            result = _run_setup()
+        except GoBack:
+            if configured:
+                continue
+            typer.echo("저장하지 않고 끝냅니다.")
+            return
+        break
+    if not all(check.ok for check in result.checks):
+        return
+    try:
+        start = default_prompter(back=False).confirm("지금 서버를 시작할까요?", default=True)
+    except (GoBack, KeyboardInterrupt, ClickAbort, typer.Abort):
+        return
+    if start:
+        _start_server()
 
 
 @app.command()
-def setup() -> None:
+def setup(
+    section: str | None = typer.Argument(
+        None, help=f"이 항목만 다시 설정한다: {', '.join(SECTION_NAMES)}"
+    ),
+) -> None:
     """대화형 setup 마법사로 설정을 만들거나 다시 설정한다."""
     open_screen(_version())
-    _run_setup()
+    try:
+        _run_setup(section)
+    except GoBack:
+        typer.echo("저장하지 않고 끝냅니다.")
 
 
 @app.command()
 def serve() -> None:
     """worker·MCP·Discord 봇을 함께 실행한다."""
     open_screen(_version())
+    _start_server()
+
+
+def _start_server() -> None:
     settings = _load_settings_or_exit()
     configure_logging()
     try:

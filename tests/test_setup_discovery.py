@@ -8,9 +8,13 @@ from snaky.setup_discovery import (
     DiscordChannel,
     DiscordGuild,
     DiscoveryError,
+    discover_discord_app,
     discover_discord_channels,
     discover_discord_guilds,
+    discover_github_repos,
+    discover_local_servers,
     discover_models,
+    discover_notion_targets,
     probe_embedding_dim,
 )
 
@@ -119,3 +123,90 @@ def test_discover_discord_channels_raises_discovery_error_on_http_error():
 
     with pytest.raises(DiscoveryError):
         discover_discord_channels("tok", 1)
+
+
+@respx.mock
+def test_discovery_error_keeps_status_for_hint():
+    respx.get(MODELS_URL).mock(return_value=httpx.Response(401))
+
+    with pytest.raises(DiscoveryError) as caught:
+        discover_models("https://llm.test/v1", "bad")
+
+    assert caught.value.status == 401
+    assert "거부" in caught.value.hint
+
+
+@respx.mock
+def test_discover_local_servers_returns_only_responding_ones():
+    respx.get("http://localhost:11434/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": []})
+    )
+    respx.get("http://localhost:1234/v1/models").mock(side_effect=httpx.ConnectError("x"))
+    respx.get("http://localhost:8000/v1/models").mock(
+        return_value=httpx.Response(200, text="<html>")
+    )
+
+    assert [server.name for server in discover_local_servers()] == ["Ollama"]
+
+
+@respx.mock
+@pytest.mark.parametrize(
+    ("flags", "enabled"), [(0, False), (1 << 18, True), (1 << 19, True), (1 << 12, False)]
+)
+def test_discover_discord_app_reads_message_content_intent(flags: int, enabled: bool):
+    respx.get("https://discord.com/api/v10/applications/@me").mock(
+        return_value=httpx.Response(200, json={"id": "42", "flags": flags})
+    )
+
+    app = discover_discord_app("token")
+
+    assert app.message_content is enabled
+    assert "client_id=42" in app.invite_url
+    assert "permissions=68608" in app.invite_url
+
+
+@respx.mock
+def test_discover_github_repos_returns_full_names():
+    route = respx.get(url__startswith="https://api.github.com/user/repos").mock(
+        return_value=httpx.Response(200, json=[{"full_name": "a/b"}, {"full_name": "c/d"}])
+    )
+
+    assert discover_github_repos("gh") == ["a/b", "c/d"]
+    assert route.calls[0].request.headers["authorization"] == "Bearer gh"
+
+
+@respx.mock
+def test_discover_notion_targets_hides_nested_pages_but_keeps_databases():
+    def page(page_id: str, title: str, parent: dict[str, str]) -> dict[str, object]:
+        return {
+            "object": "page",
+            "id": page_id,
+            "parent": parent,
+            "properties": {"이름": {"type": "title", "title": [{"plain_text": title}]}},
+        }
+
+    respx.post("https://api.notion.com/v1/search").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "results": [
+                    page("root", "위키", {"type": "workspace"}),
+                    page("child", "하위", {"page_id": "root"}),
+                    {
+                        "object": "database",
+                        "id": "db",
+                        "parent": {"page_id": "root"},
+                        "title": [{"plain_text": "회의록"}],
+                    },
+                    page("row", "12월 회의", {"database_id": "db"}),
+                ]
+            },
+        )
+    )
+
+    targets = discover_notion_targets("ntn")
+
+    assert [(t.id, t.title, t.is_database) for t in targets] == [
+        ("root", "위키", False),
+        ("db", "회의록", True),
+    ]
