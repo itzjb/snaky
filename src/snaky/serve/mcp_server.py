@@ -26,7 +26,7 @@ from snaky.core.db import make_engine
 from snaky.core.items import get_items, neighbors
 from snaky.core.llm import LLM, LLMClient
 from snaky.core.tables import wiki_changes
-from snaky.core.types import SourceItem
+from snaky.core.types import Kind, SourceItem
 from snaky.search.searcher import Scope, Searcher
 from snaky.serve.auth import ASGIApp, BearerAuthMiddleware
 from snaky.serve.share import ANY_HOST, LOCAL_HOSTS, uses_code
@@ -155,6 +155,9 @@ def build_server(
                 return {"error": f"원본 없음: {id}"}
             item = items[0]
             result = _source_dict(item)
+            if item.kind == Kind.DIGEST:
+                originals = await get_items(conn, item.metadata.get("message_ids") or [])
+                result["messages"] = [_source_dict(entry) for entry in originals]
             before: list[dict[str, Any]] = []
             after: list[dict[str, Any]] = []
             if context > 0:
