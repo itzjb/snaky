@@ -30,12 +30,16 @@ from snaky.core.items import latest, upsert_item
 from snaky.core.llm import LLMClient
 from snaky.core.tables import cursors
 from snaky.core.types import Lane, SourceItem, SourceItemIn
+from snaky.progress import percent_bar, status
 from snaky.search.indexer import Indexer
 from snaky.wiki.episodes import touch_episode
 
 POLL_SECONDS = 600
 CURSOR_SCOPE = "last_edited"
 DIFF_LIMIT = 4000
+STATUS = "Notion"
+# 이보다 많으면 세는 데만 오래 걸리므로 예상치를 포기한다
+ESTIMATE_LIMIT = 2000
 
 log = logging.getLogger(__name__)
 
@@ -233,6 +237,57 @@ async def walk_roots(
             yield page
 
 
+async def _estimate_pages(client: AsyncClient) -> int | None:
+    """검색으로 전체 페이지 수를 어림한다. 루트 밖 페이지도 섞이므로 예상치로만 쓴다."""
+    count = 0
+    cursor: str | None = None
+    try:
+        while count < ESTIMATE_LIMIT:
+            params: dict[str, Any] = {
+                "filter": {"property": "object", "value": "page"},
+                "page_size": 100,
+            }
+            if cursor is not None:
+                params["start_cursor"] = cursor
+            response = await client.search(**params)
+            count += len(response.get("results") or [])
+            cursor = response.get("next_cursor")
+            if not response.get("has_more") or cursor is None:
+                return count or None
+    except Exception:
+        log.debug("Notion 페이지 수를 어림하지 못했다", exc_info=True)
+    return None
+
+
+def _finding_text(found: int, estimate: int | None) -> str:
+    """예상치는 틀릴 수 있어, 다 찾기 전에는 99%를 넘기지 않는다."""
+    if estimate is None or found > estimate:
+        return f"페이지 찾는 중… {found:,}개"
+    percent = min(99, found * 100 // estimate)
+    return f"페이지 찾는 중… {found:,} / 약 {estimate:,}개 ({percent}%)"
+
+
+async def _find_changed(
+    client: AsyncClient, roots: list[str], since: datetime | None
+) -> list[tuple[dict[str, Any], datetime]]:
+    """커서보다 새 페이지를 모은다. 첫 수집에서만 찾는 과정을 보여 준다."""
+    first = since is None
+    estimate = None
+    if first and roots:
+        status.update(STATUS, _finding_text(0, None))
+        estimate = await _estimate_pages(client)
+    changed: list[tuple[dict[str, Any], datetime]] = []
+    found = 0
+    async for page in walk_roots(client, roots):
+        found += 1
+        if first:
+            status.update(STATUS, _finding_text(found, estimate))
+        edited = _time(str(page["last_edited_time"]))
+        if edited is not None and (since is None or edited > since):
+            changed.append((page, edited))
+    return changed
+
+
 def _diff(previous: str, current: str) -> str:
     lines = difflib.unified_diff(
         previous.splitlines(),
@@ -286,12 +341,11 @@ async def sync_notion(
     meeting_dbs = set(cfg.meeting_databases)
     now = datetime.now(UTC)
 
-    async for page in walk_roots(client, cfg.roots):
-        edited = _time(str(page["last_edited_time"]))
-        if edited is None:
-            continue
-        if since is not None and edited <= since:
-            continue
+    if since is None:
+        log.info("첫 수집을 시작합니다 (%s)", space)
+    pages = await _find_changed(client, cfg.roots, since)
+    for number, (page, edited) in enumerate(pages, start=1):
+        status.update(STATUS, f"읽는 중 {percent_bar(number - 1, len(pages))}")
         blocks = await _fetch_blocks(client, str(page["id"]))
         markdown = blocks_to_markdown(blocks)
         item_in = page_to_item(space, page, markdown, meeting_dbs)
@@ -299,7 +353,8 @@ async def sync_notion(
         progress.keep(edited)
 
     await conn.commit()
-    for item in progress.changed:
+    for number, item in enumerate(progress.changed):
+        status.update(STATUS, f"색인 중 {percent_bar(number, len(progress.changed))}")
         await indexer.index_item(item)
 
     cursor_at = progress.max_time
@@ -329,7 +384,13 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
     engine = make_engine(settings.database_url)
     llm = LLMClient(settings.llm, settings.embeddings)
     indexer = Indexer(engine, llm)
-    client = AsyncClient(auth=settings.notion_token)
+    # 루트가 DB면 페이지로 먼저 조회했다가 실패하는 것이 정상이라, 요청 실패
+    # 경고는 끄고 수집 전체가 실패했을 때만 아래에서 알린다.
+    client = AsyncClient(
+        auth=settings.notion_token,
+        logger=logging.getLogger("notion_client"),
+        log_level=logging.DEBUG if log.isEnabledFor(logging.DEBUG) else logging.ERROR,
+    )
     interval = _interval_seconds(settings)
 
     try:
@@ -339,11 +400,20 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
                     continue
                 conn = await engine.connect()
                 try:
-                    await sync_notion(conn, client, indexer, space, config.notion)
+                    stats = await sync_notion(
+                        conn, client, indexer, space, config.notion
+                    )
+                    if stats.new_items:
+                        log.info(
+                            "새로 받거나 바뀐 페이지 %d개 (%s)", stats.new_items, space
+                        )
                 except Exception:
                     await conn.rollback()
-                    log.exception("Notion 동기화에 실패했다: space=%s", space)
+                    log.exception(
+                        "수집 실패, %.0f초 뒤 다시 시도합니다 (%s)", interval, space
+                    )
                 finally:
+                    status.clear(STATUS)
                     await conn.close()
 
             try:

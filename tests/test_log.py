@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib
 import logging
 import re
+import sys
+from collections.abc import Iterator
 
 import pytest
 
 import snaky.log as log_module
-from snaky.log import configure_logging
+from snaky.log import ConsoleFormatter, configure_logging
 
 
 def _clear_root(monkeypatch: pytest.MonkeyPatch) -> logging.Logger:
@@ -76,6 +78,49 @@ def test_configure_logging_does_not_duplicate_existing_handlers(
 
     assert root.handlers == [existing]
     assert root.level == logging.INFO
+
+
+@pytest.fixture
+def _library_levels() -> Iterator[None]:
+    saved = {name: logging.getLogger(name).level for name in log_module.NOISY_LOGGERS}
+    yield
+    for name, level in saved.items():
+        logging.getLogger(name).setLevel(level)
+
+
+@pytest.mark.usefixtures("_library_levels")
+@pytest.mark.parametrize(
+    ("level", "shown"), [("INFO", False), ("DEBUG", True), ("WARNING", False)]
+)
+def test_library_request_logs_only_in_debug(
+    monkeypatch: pytest.MonkeyPatch, level: str, shown: bool
+) -> None:
+    _clear_root(monkeypatch)
+
+    configure_logging(level)
+
+    for name in ("httpx", "openai", "mcp.server.lowlevel", "uvicorn.access"):
+        assert logging.getLogger(name).isEnabledFor(logging.INFO) is shown
+        assert logging.getLogger(name).isEnabledFor(logging.WARNING)
+
+
+def test_console_format_is_short_and_hides_traceback() -> None:
+    try:
+        raise RuntimeError("HTTP 401\n자세한 내용")
+    except RuntimeError:
+        record = logging.LogRecord(
+            "snaky.collectors.notion.loop",
+            logging.ERROR,
+            __file__,
+            1,
+            "수집 실패",
+            None,
+            sys.exc_info(),
+        )
+
+    line = ConsoleFormatter().format(record)
+
+    assert re.fullmatch(r"\d{2}:\d{2}:\d{2}  Notion  ! 수집 실패 \(HTTP 401\)", line)
 
 
 def test_import_has_no_logging_side_effect(

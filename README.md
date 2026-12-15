@@ -140,6 +140,7 @@ uv run pyright
 - DB가 필요한 테스트는 `SNAKY_TEST_DATABASE_URL`(기본 `localhost:5433`)을 사용한다.
 - 나머지 테스트는 실제 네트워크·Docker·LLM에 의존하지 않는다.
 - 로그 레벨은 `SNAKY_LOG_LEVEL`(기본 `INFO`)로 조정한다.
+- 터미널에서는 짧은 로그와 진행률 한 줄을 보여 준다. 통신 로그와 오류 추적까지 보려면 `SNAKY_LOG_LEVEL=DEBUG snaky serve`로 실행한다.
 
 ## 문제 해결
 

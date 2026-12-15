@@ -16,7 +16,7 @@ from snaky.core.items import upsert_item
 from snaky.core.tables import DIM, episodes, jobs
 from snaky.core.types import Kind, SourceItem, SourceItemIn
 from snaky.wiki.episodes import touch_episode
-from snaky.wiki.worker import consume_loop, consume_once, promote_loop, run_worker
+from snaky.wiki.worker import _Pace, consume_loop, consume_once, promote_loop, run_worker
 
 BASE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
@@ -254,6 +254,14 @@ async def test_promote_loop_marks_quiet_discord_episode_ready(db: AsyncConnectio
         await asyncio.wait_for(task, timeout=2)
 
     assert await latest_job_id(db) > 0
+
+
+def test_pace_estimates_only_after_first_record() -> None:
+    pace = _Pace()
+    assert pace.text(60, 12) == "정리 중 12초, 60건 남음"
+    pace.handled, pace.seconds = 2, 100.0
+    assert pace.text(60, 3) == "정리 중 3초, 60건 남음, 약 50분"
+    assert pace.text(0, 3) == "정리 중 3초"
 
 
 # --- run_worker ---

@@ -9,6 +9,7 @@ import signal
 import socket
 
 from snaky.config import Settings
+from snaky.progress import status
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 from snaky.wiki.worker import run_worker
@@ -129,6 +130,7 @@ async def serve_all(settings: Settings) -> None:
     try:
         await run_services(settings, stop)
     finally:
+        status.clear_all()
         for sig in installed:
             loop.remove_signal_handler(sig)
 

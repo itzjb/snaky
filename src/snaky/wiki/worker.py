@@ -4,22 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Protocol
 
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from snaky.collectors.github.loop import github_loop
 from snaky.collectors.notion.loop import notion_loop
 from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.llm import LLMClient
+from snaky.core.tables import jobs
+from snaky.progress import ticking
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.wiki.episodes import claim_next_job, finish_job, promote_due
 from snaky.wiki.ingest import IngestPipeline
 
 logger = logging.getLogger(__name__)
+
+STATUS = "위키"
 
 
 class RunOutcome(Protocol):
@@ -38,18 +45,49 @@ class EpisodeRunner(Protocol):
     async def run_episode(self, episode_id: int) -> RunOutcome: ...
 
 
-async def consume_once(engine: AsyncEngine, runner: EpisodeRunner) -> bool:
+@dataclass
+class _Pace:
+    """이번 실행에서 기록 하나에 걸린 평균 시간으로 남은 시간을 어림한다."""
+
+    handled: int = 0
+    seconds: float = 0.0
+
+    def text(self, waiting: int, elapsed: int) -> str:
+        parts = [f"정리 중 {elapsed}초"]
+        if waiting:
+            parts.append(f"{waiting:,}건 남음")
+            if self.handled:
+                minutes = round(self.seconds / self.handled * waiting / 60)
+                parts.append(f"약 {max(1, minutes):,}분")
+        return ", ".join(parts)
+
+
+async def _waiting_jobs(conn: AsyncConnection) -> int:
+    result = await conn.execute(
+        select(func.count()).select_from(jobs).where(jobs.c.status == "queued")
+    )
+    return int(result.scalar_one())
+
+
+async def consume_once(
+    engine: AsyncEngine, runner: EpisodeRunner, pace: _Pace | None = None
+) -> bool:
     """대기 job 하나를 잡아 처리하고 결과를 기록한다.
 
     처리할 job이 없으면 False를 반환한다. 처리했으면 True.
     """
     async with engine.begin() as conn:
         job = await claim_next_job(conn)
+        waiting = await _waiting_jobs(conn) if job is not None else 0
     if job is None:
         return False
 
+    # 정리하는 동안에도 할 일이 늘 수 있어 퍼센트 대신 남은 개수를 보여 준다
+    pace = pace or _Pace()
+    started = time.monotonic()
     try:
-        outcome = await runner.run_episode(job.episode_id)
+        async with ticking(STATUS, lambda elapsed: pace.text(waiting, elapsed)):
+            outcome = await runner.run_episode(job.episode_id)
     except Exception as exc:  # 예기치 못한 오류도 job 실패로 기록하고 계속한다
         logger.exception(
             "에피소드 처리 중 예기치 못한 오류: job_id=%s episode_id=%s",
@@ -61,6 +99,10 @@ async def consume_once(engine: AsyncEngine, runner: EpisodeRunner) -> bool:
     else:
         ok = outcome.ok
         error = "; ".join(outcome.errors) or None
+        if not ok:
+            logger.warning("기록 1건을 정리하지 못했습니다: %s", (error or "")[:200])
+    pace.handled += 1
+    pace.seconds += time.monotonic() - started
 
     async with engine.begin() as conn:
         await finish_job(conn, job.id, ok=ok, error=error)
@@ -77,9 +119,13 @@ async def consume_loop(
 
     대기 job이 없으면 idle_seconds 동안 stop을 기다린다.
     """
+    pace = _Pace()
     while not stop.is_set():
-        if await consume_once(engine, runner):
+        if await consume_once(engine, runner, pace):
             continue
+        if pace.handled:
+            logger.info("밀린 기록 %d건을 처리했습니다", pace.handled)
+            pace = _Pace()
         try:
             await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
         except TimeoutError:

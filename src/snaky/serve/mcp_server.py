@@ -186,7 +186,11 @@ async def serve_mcp(settings: Settings, stop: asyncio.Event | None = None) -> No
     try:
         app = _build_http_app(settings, engine, llm)
         config = uvicorn.Config(
-            app, host=settings.mcp.host, port=settings.mcp.port, log_level="info"
+            app,
+            host=settings.mcp.host,
+            port=settings.mcp.port,
+            # 자체 핸들러를 달지 않고 configure_logging 설정을 따르게 한다
+            log_config=None,
         )
         server = uvicorn.Server(config)
         if stop is not None:

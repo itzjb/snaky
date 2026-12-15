@@ -115,10 +115,16 @@ class FakeNotion:
         self.query_calls: list[tuple[str, str | None]] = []
         self.block_page_size = block_page_size
         self.query_page_size = query_page_size
+        self.search_total = 0
+        self.search_calls = 0
         self.blocks = SimpleNamespace(children=_FakeBlocksChildrenEndpoint(self))
         self.pages = _FakePagesEndpoint(self)
         self.databases = _FakeDatabasesEndpoint(self)
         self.data_sources = _FakeDataSourcesEndpoint(self)
+
+    async def search(self, **params: Any) -> dict[str, Any]:
+        self.search_calls += 1
+        return {"results": [{}] * self.search_total, "has_more": False, "next_cursor": None}
 
     @staticmethod
     def paginate(
@@ -261,6 +267,39 @@ async def test_unchanged_page_skipped_by_cursor(db: Any) -> None:
         )
     ).scalars().all()
     assert list(versions) == [1]
+
+
+async def test_first_sync_reports_estimate_then_percent_and_later_stays_quiet(
+    db: Any, monkeypatch: Any
+) -> None:
+    fake = FakeNotion()
+    for page_id in ("p1", "p2"):
+        fake.page_store[page_id] = make_page(page_id)
+    fake.block_store["p1"] = [child_page_block("p2", "자식")]
+    fake.search_total = 4
+    shown: list[str] = []
+    monkeypatch.setattr(
+        loop_module.status, "update", lambda name, text: shown.append(text)
+    )
+
+    await run_sync(db, fake)
+
+    assert "페이지 찾는 중… 1 / 약 4개 (25%)" in shown
+    assert "페이지 찾는 중… 2 / 약 4개 (50%)" in shown
+    assert any("읽는 중" in text and "50%  1/2" in text for text in shown)
+    assert any("색인 중" in text and "50%  1/2" in text for text in shown)
+
+    shown.clear()
+    fake.search_calls = 0
+    await run_sync(db, fake)
+    assert shown == []
+    assert fake.search_calls == 0
+
+
+def test_finding_text_never_claims_to_be_done() -> None:
+    assert "(99%)" in loop_module._finding_text(10, 10)
+    assert loop_module._finding_text(11, 10) == "페이지 찾는 중… 11개"
+    assert loop_module._finding_text(3, None) == "페이지 찾는 중… 3개"
 
 
 async def test_changed_page_stores_diff(db: Any) -> None:
