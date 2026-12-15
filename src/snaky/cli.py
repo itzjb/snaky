@@ -174,7 +174,41 @@ def eval(
         typer.echo(f"{status}  {label}: {getattr(report, key)}")
 
 
-@app.command()
-def wiki() -> None:
-    """위키 관련 작업을 수행한다."""
-    _not_implemented("wiki")
+wiki_app = typer.Typer(help="위키 관련 작업을 수행한다.")
+app.add_typer(wiki_app, name="wiki")
+
+
+@wiki_app.command("rollback")
+def wiki_rollback(
+    space: str = typer.Argument(..., help="대상 space"),
+    sha: str = typer.Argument(..., help="되돌릴 커밋 sha"),
+) -> None:
+    """위키를 지정한 커밋으로 되돌리고 이후 에피소드를 다시 대기열에 넣는다."""
+    try:
+        settings = load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+
+    from snaky.core.llm import LLMClient
+    from snaky.search.indexer import Indexer
+    from snaky.wiki.repo import WikiRepo
+    from snaky.wiki.rollback import RollbackResult, rollback
+
+    async def run() -> RollbackResult:
+        engine = make_engine(settings.database_url)
+        llm = LLMClient(settings.llm, settings.embeddings)
+        try:
+            indexer = Indexer(engine, llm)
+            repo = WikiRepo(settings.wiki_root / space)
+            return await rollback(engine, indexer, repo, space, sha)
+        finally:
+            await llm.aclose()
+            await engine.dispose()
+
+    try:
+        result = asyncio.run(run())
+    except ValueError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(f"되돌리기 완료: {result.head} (재대기열 {result.requeued}개)")
