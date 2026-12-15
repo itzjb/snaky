@@ -15,12 +15,14 @@ from snaky.core.properties import item_body
 from snaky.core.tables import chunks, items
 from snaky.core.types import Kind, SourceItem
 from snaky.search.chunking import CHUNK_CHARS, chunk_text
+from snaky.search.searcher import page_metadata
 
 logger = logging.getLogger(__name__)
 
 FILL_BATCH = 32
 PROBE_TEXT = "snaky"
 READ_BATCH = 500
+TITLE_CHARS = 200
 # pgvector의 hnsw 색인이 받는 가장 긴 벡터
 MAX_DIM = 2000
 VECTOR_INDEX = "ix_chunks_embedding_hnsw"
@@ -50,13 +52,25 @@ async def stored_dim(conn: AsyncConnection) -> int:
     )
 
 
+def _titled(title: str, body: str) -> list[str]:
+    """조각마다 제목을 붙인다. 없으면 뒤쪽 조각은 어느 회사·주제 얘기인지 알 수 없다."""
+    title = title.strip()[:TITLE_CHARS]
+    if not title:
+        return chunk_text(body)
+    parts = chunk_text(body, CHUNK_CHARS - len(title) - 2)
+    return [f"{title}\n\n{part}" for part in parts] or [title]
+
+
 def _item_texts(item: SourceItem) -> list[str]:
-    if item.kind == Kind.DIGEST and item.title:
-        # 나뉜 조각만 봐도 무슨 얘기인지 알 수 있게 조각마다 제목을 붙인다
-        room = CHUNK_CHARS - len(item.title) - 2
-        return [f"{item.title}\n\n{part}" for part in chunk_text(item.content, max(room, 400))]
-    body = item_body(item)
-    return chunk_text(f"{item.title}\n\n{body}" if item.title else body)
+    return _titled(item.title or "", item_body(item))
+
+
+def _page_texts(path: str, text: str) -> list[str]:
+    # 첫 조각은 제목이 든 머리말로 시작하고, 검색이 거기서 제목과 날짜를 읽는다
+    title, _updated = page_metadata(text, path)
+    first, *rest = _titled(title, text) or [""]
+    head = first.removeprefix(f"{title.strip()[:TITLE_CHARS]}\n\n")
+    return [head, *rest] if text.strip() else []
 
 
 class WikiPages(Protocol):
@@ -160,7 +174,7 @@ class Indexer:
 
     async def index_page(self, space: str, path: str, text: str) -> None:
         """페이지 원문을 통째로 다시 색인한다."""
-        texts = chunk_text(text)
+        texts = _page_texts(path, text)
         embeddings = await self._embed(texts)
 
         async with self._engine.begin() as conn:
@@ -260,7 +274,7 @@ class Indexer:
             for space, repo in wikis.items():
                 rows = []
                 for path in repo.list_pages():
-                    texts = chunk_text(repo.read(path) or "")
+                    texts = _page_texts(path, repo.read(path) or "")
                     rows += self._rows(space, "page", path, texts, [None] * len(texts))
                 if rows:
                     await conn.execute(insert(chunks), rows)

@@ -51,7 +51,9 @@ def _like_pattern(token: str) -> str:
     return f"%{escaped}%"
 
 
-def _snippet(text: str, query: str, width: int = SNIPPET_CHARS) -> str:
+def _snippet(text: str, query: str, title: str, width: int = SNIPPET_CHARS) -> str:
+    # 조각 앞에 붙인 제목은 따로 보여 주므로, 본문에서 질문과 맞는 곳을 찾는다
+    text = text.removeprefix(title[:200].strip()).lstrip() or text
     lowered = text.lower()
     positions = [lowered.find(token.lower()) for token in query.split()]
     found = [position for position in positions if position >= 0]
@@ -74,7 +76,7 @@ def _frontmatter(text: str) -> str:
     return text[3:end] if end != -1 else ""
 
 
-def _page_metadata(text: str, path: str) -> tuple[str, date | None]:
+def page_metadata(text: str, path: str) -> tuple[str, date | None]:
     frontmatter = _frontmatter(text)
     title_match = _TITLE_RE.search(frontmatter)
     title = title_match.group(1).strip().strip("\"'") if title_match else path
@@ -201,7 +203,7 @@ class Searcher:
                 kind="item",
                 ref=ref,
                 title=title,
-                snippet=_snippet(snippets.get(("item", ref), ""), query),
+                snippet=_snippet(snippets.get(("item", ref), ""), query, row["title"] or ""),
                 date=row["created_at"].date(),
                 url=row["url"],
                 score=scores[("item", ref)],
@@ -232,12 +234,12 @@ class Searcher:
 
         hits: dict[OwnerKey, SearchHit] = {}
         for ref in refs:
-            title, updated = _page_metadata(heads.get(ref, ""), ref)
+            title, updated = page_metadata(heads.get(ref, ""), ref)
             hits[("page", ref)] = SearchHit(
                 kind="page",
                 ref=ref,
                 title=title,
-                snippet=_snippet(snippets.get(("page", ref), ""), query),
+                snippet=_snippet(snippets.get(("page", ref), ""), query, title),
                 date=updated,
                 url=None,
                 score=scores[("page", ref)],

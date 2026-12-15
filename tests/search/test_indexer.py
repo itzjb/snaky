@@ -203,3 +203,32 @@ async def test_reindex_changes_vector_length(db: Any) -> None:
 
     with pytest.raises(ValueError, match="2000"):
         await Indexer(db.engine, other).reindex({}, 2560)
+
+
+async def test_every_chunk_carries_the_title(db: Any) -> None:
+    body = "\n\n".join(f"{name} " + "가" * 900 for name in ("개요", "문제", "도입비용"))
+    await add_item(db, body)
+    llm = FakeLLM(replies=[], dim=DIM)
+
+    class Long(Pages):
+        def read(self, path: str) -> str | None:
+            return f"---\ntitle: 별솔 분석\nupdated: 2026-12-15\n---\n\n{body}"
+
+    await Indexer(db.engine, llm).reindex({"demo": Long()}, DIM)
+
+    rows = await db.execute(
+        select(chunks.c.owner_type, chunks.c.text).order_by(chunks.c.owner_type, chunks.c.ord)
+    )
+    texts: dict[str, list[str]] = {}
+    for kind, text in rows:
+        assert len(text) <= 1200
+        texts.setdefault(kind, []).append(text)
+    await db.rollback()
+    assert len(texts["item"]) > 2 and len(texts["page"]) > 2
+    assert all(text.startswith("제목\n\n") for text in texts["item"])
+    assert texts["page"][0].startswith("---\ntitle: 별솔 분석")
+    assert all(text.startswith("별솔 분석\n\n") for text in texts["page"][1:])
+
+    hits = await Searcher(db.engine, llm).search("demo", "별솔 분석 도입비용", "wiki", limit=1)
+    assert (hits[0].title, str(hits[0].date)) == ("별솔 분석", "2026-12-15")
+    assert "도입비용" in hits[0].snippet
