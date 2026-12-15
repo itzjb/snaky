@@ -32,7 +32,7 @@ from snaky.core.items import latest, upsert_item
 from snaky.core.llm import LLMClient
 from snaky.core.tables import cursors
 from snaky.core.types import Lane, SourceItem, SourceItemIn
-from snaky.progress import percent_bar, status
+from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.wiki.episodes import touch_episode
 
@@ -132,6 +132,10 @@ async def _store(
     )
 
 
+def _short(repo: str) -> str:
+    return repo.rpartition("/")[2]
+
+
 async def _sync_pulls(
     conn: AsyncConnection,
     client: GitHubClient,
@@ -145,7 +149,7 @@ async def _sync_pulls(
     async for pr in client.list_pulls(repo, since):
         number = int(pr["number"])
         seen += 1
-        status.update(STATUS, f"{repo} PR {seen:,}개")
+        status.update(STATUS, f"{_short(repo)} PR {seen:,}개")
         reviews, review_comments, comments, commits = await client.pull_details(repo, number)
         merged_at = _time(pr.get("merged_at"))
         closed_at = _time(pr.get("closed_at"))
@@ -172,7 +176,7 @@ async def _sync_issues(
     async for issue in client.list_issues(repo, since):
         number = int(issue["number"])
         seen += 1
-        status.update(STATUS, f"{repo} 이슈 {seen:,}개")
+        status.update(STATUS, f"{_short(repo)} 이슈 {seen:,}개")
         comments = await client.issue_comments(repo, number)
         closed_at = _time(issue.get("closed_at"))
         final = closed_at is not None
@@ -238,7 +242,7 @@ async def _sync_tree(
         current = await latest(conn, space, SOURCE, f"{repo}:{path}")
         if current is not None and current.metadata.get("sha") == sha:
             continue
-        status.update(STATUS, f"{repo} 파일 {percent_bar(number, len(entries))}")
+        status.update(STATUS, f"{_short(repo)} 파일", number, len(entries))
         text = await client.file_text(repo, path, "HEAD")
         if text is None:
             continue
@@ -259,7 +263,7 @@ async def _commit_and_index(
         await _set_cursor(conn, space, scope, cursor_at)
     await conn.commit()
     for number, item in enumerate(progress.changed):
-        status.update(STATUS, f"색인 중 {percent_bar(number, len(progress.changed))}")
+        status.update(STATUS, "색인 중", number, len(progress.changed))
         await indexer.index_item(item)
 
 
@@ -292,7 +296,7 @@ async def sync_repo(
     scope = f"{repo}:pulls"
     lane, since = await _lane_and_since(conn, space, scope)
     if lane == "backfill":
-        log.info("%s 첫 수집을 시작합니다 (%s)", repo, space)
+        log.info("%s 첫 수집을 시작합니다 (%s)", repo, space, extra={"mark": "↓"})
     progress = await _sync_pulls(conn, client, space, repo, lane, since)
     await _commit_and_index(
         conn, indexer, space, scope, progress, _scope_cursor(progress, lane, now)
@@ -346,6 +350,7 @@ async def github_loop(settings: Settings, stop: asyncio.Event) -> None:
 
     try:
         while not stop.is_set():
+            failed = False
             for space, config in settings.spaces.items():
                 if config.github is None:
                     continue
@@ -361,8 +366,10 @@ async def github_loop(settings: Settings, stop: asyncio.Event) -> None:
                                 repo,
                                 stats.new_items,
                                 space,
+                                extra={"mark": "✓"},
                             )
                     except Exception:
+                        failed = True
                         await conn.rollback()
                         log.exception(
                             "%s 수집 실패, %d초 뒤 다시 시도합니다 (%s)",
@@ -373,6 +380,10 @@ async def github_loop(settings: Settings, stop: asyncio.Event) -> None:
                     finally:
                         status.clear(STATUS)
                         await conn.close()
+            if failed:
+                status.rest(STATUS, "실패, 잠시 뒤 다시 시도", ok=False)
+            else:
+                status.rest(STATUS, "최신 상태")
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)

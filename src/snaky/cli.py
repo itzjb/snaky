@@ -1,5 +1,6 @@
 import asyncio
 import hashlib
+import shutil
 import signal
 import subprocess
 import sys
@@ -9,7 +10,7 @@ from pathlib import Path
 import typer
 from click.exceptions import Abort as ClickAbort
 
-from snaky.banner import open_screen
+from snaky.banner import ACCENT, DIM, WIDTH, open_screen, paint, text_width
 from snaky.config import Settings, load_settings, resolve_config_path
 from snaky.core.db import make_engine
 from snaky.core.doctor import run_doctor
@@ -26,6 +27,7 @@ from snaky.eval.runner import (
 )
 from snaky.eval.scoring import Report, score
 from snaky.log import configure_logging
+from snaky.progress import pad, rule, use_color
 from snaky.serve.chat import run_chat
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
@@ -145,14 +147,51 @@ def _source_names(settings: Settings) -> str:
     return ", ".join(unique) if unique else "없음"
 
 
+_SOURCE_LABELS = {"github": "GitHub", "discord": "Discord", "notion": "Notion"}
+
+
+def _short_path(path: Path) -> str:
+    try:
+        return f"~/{path.relative_to(Path.home())}"
+    except ValueError:
+        return str(path)
+
+
+def _server_header(settings: Settings, url: str, columns: int, color: bool) -> str:
+    """터미널에서 서버를 켤 때 보여 주는 안내."""
+    width = min(columns, WIDTH)
+    title, hint = "snaky 실행 중", "Ctrl+C로 종료"
+    gap = width - 4 - text_width(title) - text_width(hint)
+    head = f"  {paint('●', ACCENT, color=color)} {paint(title, ACCENT, True, color)}"
+    if gap >= 2:
+        head += " " * gap + paint(hint, DIM, color=color)
+    names = _source_names(settings).split(", ")
+    facts = [
+        ("MCP", url),
+        ("소스", " · ".join(_SOURCE_LABELS.get(name, name) for name in names)),
+        ("DB", settings.database.mode),
+        ("설정", _short_path(resolve_config_path())),
+    ]
+    if len(settings.spaces) > 1:
+        facts.insert(1, ("space", settings.mcp.space))
+    lines = [head, ""]
+    lines += [f"    {paint(pad(name, 8), DIM, color=color)}{value}" for name, value in facts]
+    return "\n".join([*lines, "", rule("기록", columns, color)])
+
+
 def _print_banner(settings: Settings) -> None:
     host = settings.mcp.host
     if host in ("0.0.0.0", "::", ""):
         host = "localhost"
+    url = f"http://{host}:{settings.mcp.port}/mcp"
+    if sys.stdout.isatty():
+        columns = shutil.get_terminal_size().columns - 1
+        typer.echo(_server_header(settings, url, columns, use_color()))
+        return
     typer.echo(
         f"snaky 서버를 시작합니다 (space: {settings.mcp.space}, "
         f"소스: {_source_names(settings)}, "
-        f"MCP: http://{host}:{settings.mcp.port}/mcp, "
+        f"MCP: {url}, "
         f"DB: {settings.database.mode}, "
         f"설정: {resolve_config_path()})"
     )
@@ -270,7 +309,9 @@ def _start_chat() -> None:
 
 def _start_server() -> None:
     settings = _load_settings_or_exit()
-    configure_logging()
+    configure_logging(
+        only_space=next(iter(settings.spaces)) if len(settings.spaces) == 1 else None
+    )
     try:
         _prepare_database(settings)
         ensure_mcp_port_available(settings.mcp.host, settings.mcp.port)

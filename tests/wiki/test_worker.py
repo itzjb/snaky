@@ -294,10 +294,10 @@ async def test_job_held_by_live_worker_is_left_alone(db: AsyncConnection) -> Non
 
 def test_pace_estimates_only_after_first_record() -> None:
     pace = _Pace()
-    assert pace.text(60, 12) == "정리 중 12초, 60건 남음"
+    assert pace.text(60) == "정리 중 · 60건 남음"
     pace.handled, pace.seconds = 2, 100.0
-    assert pace.text(60, 3) == "정리 중 3초, 60건 남음, 약 50분"
-    assert pace.text(0, 3) == "정리 중 3초"
+    assert pace.text(60) == "정리 중 · 60건 남음 · 약 50분"
+    assert pace.text(0) == "정리 중"
 
 
 # --- run_worker ---

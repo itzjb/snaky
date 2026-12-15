@@ -9,7 +9,7 @@ import signal
 import socket
 
 from snaky.config import Settings
-from snaky.progress import status
+from snaky.progress import pinned, status
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 from snaky.wiki.worker import run_worker
@@ -54,7 +54,7 @@ async def _finish_tasks(
             continue
         exc = task.exception()
         if exc is not None:
-            logger.error("서비스 종료 중 오류: %r", exc, exc_info=exc)
+            logger.error("종료하는 중에 오류가 났습니다", exc_info=exc)
 
 
 async def run_services(settings: Settings, stop: asyncio.Event) -> None:
@@ -97,10 +97,12 @@ async def run_services(settings: Settings, stop: asyncio.Event) -> None:
                 label = next(name for name, item in tasks.items() if item is task)
                 if task not in core_tasks:
                     logger.error(
-                        "Discord 봇 실행 중 오류, 계속 진행: %r", exc, exc_info=exc
+                        "Discord 봇이 오류로 멈췄습니다. 나머지는 계속 실행합니다",
+                        exc_info=exc,
                     )
+                    status.rest("Discord", "멈춤", ok=False)
                     continue
-                logger.error("%s 서비스 실행 중 오류: %r", label, exc, exc_info=exc)
+                logger.error("%s 서비스가 오류로 멈췄습니다", label, exc_info=exc)
                 failure = exc
                 stop.set()
                 break
@@ -116,21 +118,38 @@ async def run_services(settings: Settings, stop: asyncio.Event) -> None:
         raise failure
 
 
+def _panel_names(settings: Settings) -> list[str]:
+    spaces = settings.spaces.values()
+    names = ["위키"]
+    if any(config.github is not None for config in spaces):
+        names.append("GitHub")
+    if any(config.notion is not None for config in spaces):
+        names.append("Notion")
+    if _discord_configured(settings):
+        names.append("Discord")
+    return names
+
+
 async def serve_all(settings: Settings) -> None:
     """SIGINT·SIGTERM을 받을 때까지 모든 서비스를 실행한다."""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
+
+    def request_stop() -> None:
+        stop.set()
+        status.rename("종료하는 중")
+
     installed: list[signal.Signals] = []
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
-            loop.add_signal_handler(sig, stop.set)
+            loop.add_signal_handler(sig, request_stop)
         except (NotImplementedError, RuntimeError):
             continue
         installed.append(sig)
     try:
-        await run_services(settings, stop)
+        async with pinned(_panel_names(settings)):
+            await run_services(settings, stop)
     finally:
-        status.clear_all()
         for sig in installed:
             loop.remove_signal_handler(sig)
 

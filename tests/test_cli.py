@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 import snaky.cli
 from snaky import cli
+from snaky.banner import text_width
 from snaky.cli import app
 from snaky.config import (
     DatabaseConfig,
@@ -327,7 +328,7 @@ def test_serve_prepares_database_and_runs_supervisor(
     events: list[object] = []
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
     monkeypatch.setattr(
-        cli, "configure_logging", lambda level=None: events.append("logging")
+        cli, "configure_logging", lambda only_space=None: events.append("logging")
     )
     monkeypatch.setattr(
         cli,
@@ -362,13 +363,24 @@ def test_serve_prepares_database_and_runs_supervisor(
     ]
 
 
+@pytest.mark.parametrize("columns", [90, 30])
+def test_server_header_fits_window(tmp_path: Path, columns: int) -> None:
+    settings = _make_settings(tmp_path, mode="docker")
+    header = cli._server_header(settings, "http://localhost:8765/mcp", columns, False)
+    lines = header.split("\n")
+    assert "snaky 실행 중" in lines[0]
+    assert ("Ctrl+C로 종료" in lines[0]) is (columns == 90)
+    assert "    MCP     http://localhost:8765/mcp" in lines
+    assert text_width(lines[0]) <= columns and text_width(lines[-1]) <= columns
+
+
 def test_serve_skips_docker_for_external_database(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     settings = _make_settings(tmp_path, mode="external", port=5433)
     events: list[object] = []
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(cli, "configure_logging", lambda level=None: None)
+    monkeypatch.setattr(cli, "configure_logging", lambda only_space=None: None)
 
     def fail_postgres(port: int, password: str) -> None:
         raise AssertionError("external 모드에서 ensure_postgres 호출")
@@ -403,7 +415,7 @@ def test_serve_reports_startup_error_and_exits_1(
 ) -> None:
     settings = _make_settings(tmp_path)
     monkeypatch.setattr(cli, "load_settings", lambda: settings)
-    monkeypatch.setattr(cli, "configure_logging", lambda level=None: None)
+    monkeypatch.setattr(cli, "configure_logging", lambda only_space=None: None)
     monkeypatch.setattr(cli, "ensure_postgres", lambda port, password: None)
     monkeypatch.setattr(cli, "upgrade_database", lambda url: None)
 

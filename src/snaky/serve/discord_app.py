@@ -22,6 +22,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.items import mark_deleted
 from snaky.core.llm import LLM, LLMClient
+from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.serve.answer import AnswerResult, answer_question, format_reply
@@ -103,6 +104,7 @@ class SnakyDiscord(discord.Client):
     async def on_ready(self) -> None:
         if self.user is None:
             return
+        status.rest("Discord", "연결됨")
         bot_user_id = self.user.id
         for context in self.contexts.values():
             space_config = context.settings.spaces.get(context.space)

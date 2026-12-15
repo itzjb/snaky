@@ -30,7 +30,7 @@ from snaky.core.items import latest, upsert_item
 from snaky.core.llm import LLMClient
 from snaky.core.tables import cursors
 from snaky.core.types import Lane, SourceItem, SourceItemIn
-from snaky.progress import percent_bar, status
+from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.wiki.episodes import touch_episode
 
@@ -342,10 +342,10 @@ async def sync_notion(
     now = datetime.now(UTC)
 
     if since is None:
-        log.info("첫 수집을 시작합니다 (%s)", space)
+        log.info("첫 수집을 시작합니다 (%s)", space, extra={"mark": "↓"})
     pages = await _find_changed(client, cfg.roots, since)
     for number, (page, edited) in enumerate(pages, start=1):
-        status.update(STATUS, f"읽는 중 {percent_bar(number - 1, len(pages))}")
+        status.update(STATUS, "읽는 중", number - 1, len(pages))
         blocks = await _fetch_blocks(client, str(page["id"]))
         markdown = blocks_to_markdown(blocks)
         item_in = page_to_item(space, page, markdown, meeting_dbs)
@@ -354,7 +354,7 @@ async def sync_notion(
 
     await conn.commit()
     for number, item in enumerate(progress.changed):
-        status.update(STATUS, f"색인 중 {percent_bar(number, len(progress.changed))}")
+        status.update(STATUS, "색인 중", number, len(progress.changed))
         await indexer.index_item(item)
 
     cursor_at = progress.max_time
@@ -395,6 +395,7 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
 
     try:
         while not stop.is_set():
+            failed = False
             for space, config in settings.spaces.items():
                 if config.notion is None:
                     continue
@@ -405,9 +406,13 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
                     )
                     if stats.new_items:
                         log.info(
-                            "새로 받거나 바뀐 페이지 %d개 (%s)", stats.new_items, space
+                            "새로 받거나 바뀐 페이지 %d개 (%s)",
+                            stats.new_items,
+                            space,
+                            extra={"mark": "✓"},
                         )
                 except Exception:
+                    failed = True
                     await conn.rollback()
                     log.exception(
                         "수집 실패, %.0f초 뒤 다시 시도합니다 (%s)", interval, space
@@ -415,6 +420,10 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
                 finally:
                     status.clear(STATUS)
                     await conn.close()
+            if failed:
+                status.rest(STATUS, "실패, 잠시 뒤 다시 시도", ok=False)
+            else:
+                status.rest(STATUS, "최신 상태")
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)

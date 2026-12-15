@@ -37,6 +37,7 @@ COMPACT_WIDTH = 51
 FULL_ROWS = 30
 TOP, BOTTOM = (200, 245, 120), (46, 140, 78)
 ACCENT, DIM, TEXT = (150, 225, 110), (98, 128, 92), (232, 240, 224)
+WARN, ERROR = (235, 190, 80), (235, 100, 90)
 
 TAGLINE = "Discord · GitHub · Notion에 흩어진 팀 기록을 하나로"
 COMMANDS = (
@@ -53,15 +54,21 @@ def text_width(text: str) -> int:
     return sum(2 if unicodedata.east_asian_width(ch) in "WF" else 1 for ch in text)
 
 
+def paint(
+    text: str, rgb: tuple[int, int, int], bold: bool = False, color: bool = True
+) -> str:
+    if not color or not text:
+        return text
+    return f"\x1b[{'1;' if bold else ''}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m{text}\x1b[0m"
+
+
 def render(
     version: str = "", columns: int = 80, rows: int = 40, color: bool = True
 ) -> str:
     """창 크기에 맞는 로고를 만든다. 줄이 접히면 그림이 깨지므로 폭을 넘기지 않는다."""
 
-    def paint(text: str, rgb: tuple[int, int, int], bold: bool = False) -> str:
-        if not color:
-            return text
-        return f"\x1b[{'1;' if bold else ''}38;2;{rgb[0]};{rgb[1]};{rgb[2]}m{text}\x1b[0m"
+    def tint(text: str, rgb: tuple[int, int, int], bold: bool = False) -> str:
+        return paint(text, rgb, bold, color)
 
     def gradient(logo: str) -> list[str]:
         art = logo.splitlines()
@@ -72,35 +79,35 @@ def render(
                 round(top + (bottom - top) * t)
                 for top, bottom in zip(TOP, BOTTOM, strict=True)
             )
-            painted.append(paint(row, (r, g, b)))
+            painted.append(tint(row, (r, g, b)))
         return painted
 
     title = f"snaky v{version}" if version else "snaky"
     if columns < COMPACT_WIDTH:
-        return f"{paint(title, ACCENT, bold=True)}\n"
+        return f"{tint(title, ACCENT, bold=True)}\n"
     if columns < WIDTH or rows < FULL_ROWS:
-        lines = [*gradient(COMPACT_LOGO), "", paint(title, ACCENT, bold=True)]
+        lines = [*gradient(COMPACT_LOGO), "", tint(title, ACCENT, bold=True)]
         if text_width(TAGLINE) <= columns:
-            lines.append(paint(TAGLINE, DIM))
+            lines.append(tint(TAGLINE, DIM))
         return "\n".join(lines) + "\n"
 
     lines = gradient(LOGO)
     inner = WIDTH - 2
     head = f" {title} "
     left = (inner - len(head)) // 2
-    lines += ["", paint("╭" + "─" * left, BOTTOM) + paint(head, ACCENT, bold=True)
-              + paint("─" * (inner - left - len(head)) + "╮", BOTTOM)]
-    side = paint("│", BOTTOM)
+    lines += ["", tint("╭" + "─" * left, BOTTOM) + tint(head, ACCENT, bold=True)
+              + tint("─" * (inner - left - len(head)) + "╮", BOTTOM)]
+    side = tint("│", BOTTOM)
 
     def boxed(plain: str, painted: str) -> str:
         return side + painted + " " * (inner - text_width(plain)) + side
 
-    lines.append(boxed(f"  {TAGLINE}", f"  {paint(TAGLINE, TEXT)}"))
+    lines.append(boxed(f"  {TAGLINE}", f"  {tint(TAGLINE, TEXT)}"))
     lines.append(boxed("", ""))
     for name, text in COMMANDS:
         cell = f"  {name:<16}"
-        lines.append(boxed(cell + text, paint(cell, ACCENT) + paint(text, DIM)))
-    lines.append(paint("╰" + "─" * inner + "╯", BOTTOM))
+        lines.append(boxed(cell + text, tint(cell, ACCENT) + tint(text, DIM)))
+    lines.append(tint("╰" + "─" * inner + "╯", BOTTOM))
     return "\n".join(lines) + "\n"
 
 

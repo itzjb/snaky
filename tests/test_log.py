@@ -11,6 +11,7 @@ from collections.abc import Iterator
 import pytest
 
 import snaky.log as log_module
+from snaky.banner import text_width
 from snaky.log import ConsoleFormatter, configure_logging
 
 
@@ -104,7 +105,38 @@ def test_library_request_logs_only_in_debug(
         assert logging.getLogger(name).isEnabledFor(logging.WARNING)
 
 
-def test_console_format_is_short_and_hides_traceback() -> None:
+def _record(message: str, level: int = logging.INFO) -> logging.LogRecord:
+    return logging.LogRecord("snaky.wiki.worker", level, __file__, 1, message, None, None)
+
+
+def test_console_marks_and_hides_the_only_space(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    record = _record("첫 수집을 시작합니다 (default)")
+    record.mark = "↓"
+    assert ConsoleFormatter("default").format(record).endswith(
+        "  위키     ↓ 첫 수집을 시작합니다"
+    )
+    assert ConsoleFormatter().format(record).endswith("(default)")
+    assert " ! 느림" in ConsoleFormatter().format(_record("느림", logging.WARNING))
+
+
+def test_console_wraps_under_the_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
+    monkeypatch.setenv("COLUMNS", "50")
+    message = "가나다 라마바 " * 8 + "x" * 60
+    first, *rest = ConsoleFormatter().format(_record(message)).split("\n")
+    start = text_width(first[: first.index("가")])
+    assert rest
+    assert all(line.startswith(" " * start) and line[start] != " " for line in rest)
+    assert all(text_width(line) < 50 for line in (first, *rest))
+    joined = "".join([first[first.index("가") :], *rest]).replace(" ", "")
+    assert joined == message.replace(" ", "")
+
+
+def test_console_format_is_short_and_hides_traceback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("NO_COLOR", "1")
     try:
         raise RuntimeError("HTTP 401\n자세한 내용")
     except RuntimeError:
@@ -120,7 +152,7 @@ def test_console_format_is_short_and_hides_traceback() -> None:
 
     line = ConsoleFormatter().format(record)
 
-    assert re.fullmatch(r"\d{2}:\d{2}:\d{2}  Notion  ! 수집 실패 \(HTTP 401\)", line)
+    assert re.fullmatch(r"  \d{2}:\d{2}  Notion   ✗ 수집 실패 \(HTTP 401\)", line)
 
 
 def test_import_has_no_logging_side_effect(

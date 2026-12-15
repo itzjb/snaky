@@ -19,7 +19,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.llm import LLMClient, LLMOutputError
 from snaky.core.tables import jobs
-from snaky.progress import ticking
+from snaky.progress import status, ticking
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.wiki.batch import BatchPipeline, BatchResult
@@ -75,14 +75,14 @@ class _Pace:
     handled: int = 0
     seconds: float = 0.0
 
-    def text(self, waiting: int, elapsed: int) -> str:
-        parts = [f"정리 중 {elapsed}초"]
+    def text(self, waiting: int) -> str:
+        parts = ["정리 중"]
         if waiting:
             parts.append(f"{waiting:,}건 남음")
             if self.handled:
                 minutes = round(self.seconds / self.handled * waiting / 60)
                 parts.append(f"약 {max(1, minutes):,}분")
-        return ", ".join(parts)
+        return " · ".join(parts)
 
 
 async def _waiting_jobs(conn: AsyncConnection) -> int:
@@ -109,13 +109,13 @@ async def consume_once(
     pace = pace or _Pace()
     started = time.monotonic()
     try:
-        async with ticking(STATUS, lambda elapsed: pace.text(waiting, elapsed)):
+        async with ticking(STATUS, lambda: pace.text(waiting)):
             outcome = await runner.run_episode(job.episode_id)
     except Exception as exc:  # 예기치 못한 오류도 job 실패로 기록하고 계속한다
         logger.exception(
-            "에피소드 처리 중 예기치 못한 오류: job_id=%s episode_id=%s",
-            job.id,
+            "기록 묶음 %d번을 정리하다 오류가 났습니다 (작업 %d)",
             job.episode_id,
+            job.id,
         )
         ok = False
         error: str | None = repr(exc)
@@ -149,7 +149,7 @@ async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
 
     started = time.monotonic()
     try:
-        async with ticking(STATUS, lambda elapsed: f"{stage}, {elapsed}초"):
+        async with ticking(STATUS, lambda: stage):
             result = await runner.run_batch(
                 batch[0].space, [job.episode_id for job in batch], report
             )
@@ -172,6 +172,7 @@ async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
         len(batch) - len(result.failed),
         len(result.pages),
         time.monotonic() - started,
+        extra={"mark": "✓"},
     )
     if result.failed:
         logger.warning("기록 %d건은 하나씩 다시 정리합니다", len(result.failed))
@@ -199,8 +200,11 @@ async def consume_loop(
         if await consume_once(engine, runner, pace):
             continue
         if pace.handled:
-            logger.info("밀린 기록 %d건을 처리했습니다", pace.handled)
+            logger.info(
+                "밀린 기록 %d건을 처리했습니다", pace.handled, extra={"mark": "✓"}
+            )
             pace = _Pace()
+        status.rest(STATUS, "새 기록을 기다리는 중")
         try:
             await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
         except TimeoutError:
@@ -218,7 +222,7 @@ async def promote_loop(
             async with engine.begin() as conn:
                 await promote_due(conn, datetime.now(UTC))
         except Exception:
-            logger.exception("에피소드 승격 중 오류")
+            logger.exception("정리할 기록을 고르다 오류가 났습니다")
         try:
             await asyncio.wait_for(stop.wait(), timeout=every)
         except TimeoutError:
@@ -230,7 +234,9 @@ async def resume_interrupted(engine: AsyncEngine) -> None:
     async with engine.begin() as conn:
         count = await requeue_interrupted(conn)
     if count:
-        logger.info("지난번에 끊긴 기록 %d건을 다시 정리합니다", count)
+        logger.info(
+            "지난번에 끊긴 기록 %d건을 다시 정리합니다", count, extra={"mark": "↻"}
+        )
 
 
 async def run_worker(settings: Settings, stop: asyncio.Event) -> None:

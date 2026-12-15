@@ -278,16 +278,18 @@ async def test_first_sync_reports_estimate_then_percent_and_later_stays_quiet(
     fake.block_store["p1"] = [child_page_block("p2", "자식")]
     fake.search_total = 4
     shown: list[str] = []
-    monkeypatch.setattr(
-        loop_module.status, "update", lambda name, text: shown.append(text)
-    )
+
+    def update(name: str, text: str, done: int | None = None, total: int = 0) -> None:
+        shown.append(text if done is None else f"{text} {done}/{total}")
+
+    monkeypatch.setattr(loop_module.status, "update", update)
 
     await run_sync(db, fake)
 
     assert "페이지 찾는 중… 1 / 약 4개 (25%)" in shown
     assert "페이지 찾는 중… 2 / 약 4개 (50%)" in shown
-    assert any("읽는 중" in text and "50%  1/2" in text for text in shown)
-    assert any("색인 중" in text and "50%  1/2" in text for text in shown)
+    assert "읽는 중 1/2" in shown
+    assert "색인 중 1/2" in shown
 
     shown.clear()
     fake.search_calls = 0

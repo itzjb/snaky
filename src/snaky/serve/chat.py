@@ -128,7 +128,7 @@ async def _ask_or_cancel(session: ChatSession, question: str) -> ChatReply | Non
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, task.cancel)
     try:
-        async with ticking("snaky", lambda seconds: f"찾는 중… {seconds}초"):
+        async with ticking("snaky", lambda: "찾는 중…"):
             return await task
     except asyncio.CancelledError:
         if task.cancelled():
