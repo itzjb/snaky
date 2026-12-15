@@ -617,6 +617,31 @@ async def test_episode_accepts_decision_at_with_time(db, tmp_path: Path) -> None
     assert repo.read("decisions/main-db") is not None
 
 
+async def test_extract_prompt_includes_previous_version_diff(db, tmp_path: Path) -> None:
+    diff = "--- previous\n+++ current\n-옛 결정\n+새 결정"
+    item = make_item(
+        source="notion",
+        kind=Kind.PAGE,
+        external_id="1111aaaa-2222-3333-4444-555566667777",
+        url="https://www.notion.so/1111aaaa222233334444555566667777",
+        title="결제 설계",
+        content="새 결정",
+        metadata={"properties": {"Name": "결제 설계"}, "diff": diff},
+    )
+    episode_id, _ids = await make_episode(db, [item])
+    extraction = json_reply(facts=[], decisions=[], targets=[])
+    llm = FakeLLM(replies=[extraction], dim=DIM)
+
+    result = await make_pipeline(db, llm, tmp_path).run_episode(episode_id)
+
+    assert result.ok is True
+    assert len(llm.calls) == 1
+    _system, user = llm.calls[0]
+    assert "이전 버전과의 차이" in user
+    assert "-옛 결정" in user
+    assert "+새 결정" in user
+
+
 async def test_episode_accepts_decision_previous_as_list(db, tmp_path: Path) -> None:
     item = make_item(content="메인 DB를 SQLite에서 PostgreSQL로 바꾸기로 했다.")
     episode_id, (item_id,) = await make_episode(db, [item], final=True)

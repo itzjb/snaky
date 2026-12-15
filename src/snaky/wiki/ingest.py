@@ -127,6 +127,7 @@ def _prompt_items(items: list[SourceItem]) -> list[dict[str, object]]:
             "author": item.author or "",
             "title": item.title or "",
             "content": item.content[:ITEM_CONTENT_LIMIT],
+            "diff": item.metadata.get("diff") or "",
         }
         for item in items
     ]
