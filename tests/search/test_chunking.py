@@ -24,3 +24,13 @@ def test_chunk_text_prefers_paragraph_boundary():
 
 def test_chunk_text_empty_returns_no_chunks():
     assert chunk_text("   \n\n ") == []
+
+
+def test_long_paragraphs_do_not_produce_near_duplicate_chunks() -> None:
+    text = "\n\n".join(letter * 1100 for letter in "abcd")
+
+    result = chunk_text(text)
+
+    assert len(result) <= 8
+    assert all(len(chunk) <= 1200 for chunk in result)
+    assert all(letter * 200 in "".join(result) for letter in "abcd")

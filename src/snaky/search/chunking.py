@@ -19,7 +19,8 @@ def chunk_text(text: str, max_chars: int = 1200, overlap: int = 200) -> list[str
     while start < length:
         end = min(start + max_chars, length)
         if end < length:
-            boundary = text.rfind("\n\n", start + 1, end)
+            # 겹친 구간 안에서 자르면 한 글자씩만 나아가며 같은 청크를 수백 개 만든다
+            boundary = text.rfind("\n\n", start + overlap + 1, end)
             if boundary > start:
                 end = boundary
         chunks.append(text[start:end])
