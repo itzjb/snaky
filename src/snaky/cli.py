@@ -2,13 +2,18 @@ import asyncio
 import hashlib
 import signal
 import subprocess
+import sys
+from importlib import metadata
 from pathlib import Path
 
 import typer
+from click.exceptions import Abort as ClickAbort
 
-from snaky.config import Settings, load_settings
+from snaky.config import Settings, load_settings, resolve_config_path
 from snaky.core.db import make_engine
 from snaky.core.doctor import run_doctor
+from snaky.core.migrate import upgrade_database
+from snaky.core.postgres import ensure_postgres, password_from_url
 from snaky.eval.questions import load_questions
 from snaky.eval.runner import (
     DEFAULT_MCP_COMMAND,
@@ -18,10 +23,16 @@ from snaky.eval.runner import (
     write_report,
 )
 from snaky.eval.scoring import Report, score
+from snaky.log import configure_logging
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
+from snaky.serve.supervisor import ensure_mcp_port_available, serve_all
+from snaky.setup import SetupError, SetupResult, format_setup_summary, run_setup
 
-app = typer.Typer(help="snaky — 팀 지식 위키와 Discord 봇")
+app = typer.Typer(
+    invoke_without_command=True,
+    help="snaky — 팀 지식 위키와 Discord 봇",
+)
 
 _METRIC_LABELS = {
     "accuracy": "정답률",
@@ -65,14 +76,132 @@ def _not_implemented(name: str) -> None:
     typer.echo(f"{name}: 아직 구현되지 않음")
 
 
+def _version() -> str:
+    try:
+        return metadata.version("snaky")
+    except metadata.PackageNotFoundError:
+        return "0.1.0"
+
+
+def _version_callback(value: bool) -> None:
+    if value:
+        typer.echo(f"snaky {_version()}")
+        raise typer.Exit()
+
+
+def _stdin_is_tty() -> bool:
+    return bool(sys.stdin.isatty())
+
+
+def _load_settings_or_exit() -> Settings:
+    try:
+        return load_settings()
+    except Exception as exc:
+        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
+        typer.echo(
+            "힌트: `snaky setup`으로 설정을 만들거나 snaky.example.yaml을 참고하세요.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+
+
+def _run_setup() -> None:
+    try:
+        result: SetupResult = run_setup()
+    except (KeyboardInterrupt, ClickAbort, typer.Abort):
+        typer.echo("설정이 취소되었습니다.", err=True)
+        raise typer.Exit(1) from None
+    except SetupError as exc:
+        typer.echo(f"setup 실패: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    typer.echo(format_setup_summary(result))
+
+
+def _source_names(settings: Settings) -> str:
+    names: list[str] = []
+    for config in settings.spaces.values():
+        if config.github is not None:
+            names.append("github")
+        if config.discord is not None:
+            names.append("discord")
+        if config.notion is not None:
+            names.append("notion")
+    unique = list(dict.fromkeys(names))
+    return ", ".join(unique) if unique else "없음"
+
+
+def _print_banner(settings: Settings) -> None:
+    host = settings.mcp.host
+    if host in ("0.0.0.0", "::", ""):
+        host = "localhost"
+    typer.echo(
+        f"snaky 서버를 시작합니다 (space: {settings.mcp.space}, "
+        f"소스: {_source_names(settings)}, "
+        f"MCP: http://{host}:{settings.mcp.port}/mcp, "
+        f"DB: {settings.database.mode}, "
+        f"설정: {resolve_config_path()})"
+    )
+
+
+@app.callback(invoke_without_command=True)
+def _root(
+    ctx: typer.Context,
+    version: bool = typer.Option(
+        False,
+        "--version",
+        help="버전을 출력하고 종료한다.",
+        is_eager=True,
+        callback=_version_callback,
+    ),
+) -> None:
+    if ctx.invoked_subcommand is not None:
+        return
+    if resolve_config_path().exists():
+        serve()
+        return
+    if not _stdin_is_tty():
+        typer.echo("snaky 설정이 없습니다. `snaky setup`을 실행하세요.", err=True)
+        raise typer.Exit(1)
+    typer.echo("snaky 설정이 필요합니다. setup을 시작합니다.")
+    _run_setup()
+
+
+@app.command()
+def setup() -> None:
+    """대화형 setup 마법사로 설정을 만들거나 다시 설정한다."""
+    _run_setup()
+
+
+@app.command()
+def serve() -> None:
+    """worker·MCP·Discord 봇을 함께 실행한다."""
+    settings = _load_settings_or_exit()
+    configure_logging()
+    try:
+        if settings.database.mode == "docker":
+            ensure_postgres(
+                settings.database.port,
+                password_from_url(settings.database_url),
+            )
+        upgrade_database(settings.database_url)
+        ensure_mcp_port_available(settings.mcp.host, settings.mcp.port)
+        _print_banner(settings)
+        asyncio.run(serve_all(settings))
+    except (KeyboardInterrupt, ClickAbort):
+        return
+    except Exception as exc:
+        typer.echo(f"서버를 시작하지 못했다: {exc}", err=True)
+        typer.echo(
+            "힌트: `snaky doctor`로 상태를 확인하고 DB·포트·설정 문제를 해결한 뒤 다시 실행하세요.",
+            err=True,
+        )
+        raise typer.Exit(1) from exc
+
+
 @app.command()
 def doctor() -> None:
     """설정·DB·LLM 연결 상태를 점검한다."""
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
 
     checks = asyncio.run(run_doctor(settings))
     name_width = max(len(check.name) for check in checks)
@@ -86,11 +215,8 @@ def doctor() -> None:
 @app.command()
 def worker() -> None:
     """GitHub·Notion 수집 워커를 실행한다."""
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
+    configure_logging()
 
     from snaky.wiki.worker import run_worker  # pyright: ignore[reportAttributeAccessIssue]
 
@@ -107,11 +233,8 @@ def worker() -> None:
 @app.command()
 def mcp() -> None:
     """MCP 서버를 실행한다."""
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
+    configure_logging()
 
     asyncio.run(serve_mcp(settings))
 
@@ -119,11 +242,8 @@ def mcp() -> None:
 @app.command()
 def discord() -> None:
     """Discord 봇을 실행한다."""
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
+    configure_logging()
 
     asyncio.run(run_discord(settings))
 
@@ -137,11 +257,8 @@ def eval(
     if path not in ("mcp", "bot", "all"):
         typer.echo(f"알 수 없는 경로: {path} (mcp|bot|all 중 하나)", err=True)
         raise typer.Exit(1)
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
+    configure_logging()
 
     questions = load_questions(Path("eval/questions.yaml"))
     meta = _eval_meta(settings)
@@ -184,11 +301,7 @@ def wiki_rollback(
     sha: str = typer.Argument(..., help="되돌릴 커밋 sha"),
 ) -> None:
     """위키를 지정한 커밋으로 되돌리고 이후 에피소드를 다시 대기열에 넣는다."""
-    try:
-        settings = load_settings()
-    except Exception as exc:
-        typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
-        raise typer.Exit(1) from exc
+    settings = _load_settings_or_exit()
 
     from snaky.core.llm import LLMClient
     from snaky.search.indexer import Indexer
