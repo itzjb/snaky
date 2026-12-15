@@ -4,3 +4,5 @@ CLAUDE.md
 .env
 .venv/
 __pycache__/
+snaky.yaml
+dist/
