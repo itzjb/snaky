@@ -11,7 +11,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, field, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 import yaml
@@ -33,6 +33,15 @@ from snaky.core.doctor import Check, run_doctor
 from snaky.core.migrate import upgrade_database
 from snaky.core.postgres import database_url, ensure_postgres, password_from_url
 from snaky.core.tables import use_embedding_dim
+from snaky.serve.share import (
+    ANY_HOST,
+    ShareError,
+    lan_url,
+    ngrok_installed,
+    normalize_url,
+    register_command,
+    uses_code,
+)
 from snaky.setup_discovery import (
     DiscordApp,
     DiscordChannel,
@@ -216,15 +225,11 @@ def format_setup_summary(result: SetupResult) -> str:
             f"({', '.join(SECTION_NAMES)})"
         )
     lines.append("다음: snaky")
-    host = result.settings.mcp.host
-    if host in ("0.0.0.0", "::", ""):
-        host = "localhost"
-    token = result.mcp_token or result.settings.mcp_token
-    lines.append(
-        "MCP 등록: claude mcp add --transport http snaky "
-        f"http://{host}:{result.settings.mcp.port}/mcp "
-        f'--header "Authorization: Bearer {token}"'
-    )
+    mcp = result.settings.mcp
+    if mcp.tunnel == "ngrok" or (mcp.public_url and uses_code(mcp.public_url)):
+        lines.append("팀원 추가: 서버를 켜면 등록 명령과 팀 코드가 나옵니다")
+    else:
+        lines.append(f"MCP 등록: {register_command(result.settings)}")
     if result.settings.discord_token:
         lines.append("Discord 봇 실행: snaky discord (또는 snaky serve)")
     return "\n".join(lines)
@@ -363,6 +368,8 @@ class _Draft:
     mcp_host: str = "0.0.0.0"
     mcp_port: int = 8765
     mcp_token: str = ""
+    public_url: str = ""
+    tunnel: Literal["none", "ngrok"] = "none"
     wiki_root: Path = field(default_factory=_default_wiki_root)
 
     @property
@@ -378,7 +385,13 @@ class _Draft:
             database_url=self.db_url,
             wiki_root=self.wiki_root,
             spaces=self.spaces,
-            mcp=McpConfig(host=self.mcp_host, port=self.mcp_port, space=self.space),
+            mcp=McpConfig(
+                host=self.mcp_host,
+                port=self.mcp_port,
+                space=self.space,
+                public_url=self.public_url,
+                tunnel=self.tunnel,
+            ),
             database=self.database,
             github_token=self.github_token,
             discord_token=self.discord_token,
@@ -441,6 +454,8 @@ def _load_draft(existing: Settings | None, env: dict[str, str]) -> _Draft:
         mcp_host=existing.mcp.host,
         mcp_port=existing.mcp.port,
         mcp_token=keep("SNAKY_MCP_TOKEN", existing.mcp_token),
+        public_url=existing.mcp.public_url,
+        tunnel=existing.mcp.tunnel,
         wiki_root=existing.wiki_root,
     )
 
@@ -972,23 +987,63 @@ def _setup_sources(prompter: Prompter, draft: _Draft) -> None:
 # ── MCP·위키 ────────────────────────────────────────────────────────────
 
 
+def _ask_domain(prompter: Prompter, current: str) -> str:
+    while True:
+        raw = _ask_text(prompter, "팀 주소 (예: https://wiki.example.com)", current)
+        try:
+            return normalize_url(raw)
+        except ShareError as exc:
+            warn(str(exc))
+
+
+def _setup_team(prompter: Prompter, draft: _Draft) -> None:
+    """팀원이 들어올 주소를 정한다. 등록 명령과 서버가 허용하는 주소가 모두 여기서 나온다."""
+    heading("팀 주소", "팀원이 자기 컴퓨터에서 MCP에 접속할 때 쓰는 주소입니다.")
+    wifi = lan_url(draft.mcp_port)
+    if draft.tunnel == "ngrok":
+        now = 0
+    elif not draft.public_url:
+        now = 3
+    else:
+        now = 2 if uses_code(draft.public_url) else 1
+    choice = prompter.select(
+        "팀원은 어떤 주소로 접속하나요?",
+        [
+            "어디서든: ngrok이 주소를 자동으로 만들기",
+            f"같은 와이파이에서만: {wifi or '지금은 네트워크에 연결돼 있지 않음'}",
+            "내 도메인 직접 입력: Cloudflare 터널이나 서버가 있을 때",
+            "나만 쓰기",
+        ],
+        default=now,
+    )
+    if choice == 2:
+        draft.public_url = _ask_domain(prompter, draft.public_url if now == 2 else "")
+        draft.tunnel = "none"
+        info(f"이 주소로 온 요청을 이 컴퓨터의 {draft.mcp_port} 포트로 보내 주세요.")
+        return
+    if choice == 1:
+        if wifi is None and now != 1:
+            warn("네트워크에 연결한 뒤 다시 골라 주세요. 주소는 바꾸지 않았습니다.")
+            return
+        draft.public_url = wifi or draft.public_url
+        draft.tunnel = "none"
+        if draft.mcp_host not in ANY_HOST:
+            draft.mcp_host = "0.0.0.0"
+        info("와이파이에서는 팀 코드 대신 공용 토큰이 든 명령을 씁니다.")
+        return
+    if choice != now:
+        # 터널은 이 컴퓨터 안에서 들어오므로 바깥에 포트를 열 필요가 없다
+        draft.mcp_host = "127.0.0.1"
+    draft.public_url = ""
+    draft.tunnel = "ngrok" if choice == 0 else "none"
+    if choice == 0 and not ngrok_installed():
+        warn("ngrok이 아직 없습니다. 서버를 켜기 전에 두 가지를 해 주세요.")
+        info("1. 설치: https://ngrok.com/download (Mac은 brew install ngrok)")
+        info("2. 가입 후 토큰 등록: ngrok config add-authtoken <토큰>")
+
+
 def _setup_mcp(prompter: Prompter, draft: _Draft) -> None:
-    heading("MCP 서버와 위키", "Claude Code 같은 도구가 이 주소로 접속합니다.")
-    hosts = ["0.0.0.0", "127.0.0.1"]
-    labels = ["같은 네트워크의 팀원도 (0.0.0.0)", "이 컴퓨터에서만 (127.0.0.1)"]
-    if draft.mcp_host not in hosts:
-        hosts.append(draft.mcp_host)
-        labels.append(f"현재 설정 ({draft.mcp_host})")
-    index = prompter.select(
-        "MCP 접속 허용 범위",
-        [*labels, "다른 주소 직접 입력"],
-        default=hosts.index(draft.mcp_host),
-    )
-    draft.mcp_host = (
-        hosts[index]
-        if index < len(hosts)
-        else _ask_text(prompter, "MCP host", draft.mcp_host)
-    )
+    heading("MCP 서버와 위키", "Claude Code 같은 도구가 접속하는 포트와 토큰입니다.")
     draft.mcp_port = _ask_port(prompter, "MCP port", draft.mcp_port)
     label = (
         f"MCP 토큰{KEEP_SUFFIX}" if draft.mcp_token else "MCP 토큰 (비우면 자동 생성)"
@@ -1011,6 +1066,7 @@ _SECTIONS: dict[str, Callable[[Prompter, _Draft], None]] = {
     "discord": _setup_discord,
     "notion": _setup_notion,
     "mcp": _setup_mcp,
+    "team": _setup_team,
 }
 SECTION_NAMES = tuple(_SECTIONS)
 _SOURCE_SECTIONS = ("github", "discord", "notion")
@@ -1055,6 +1111,7 @@ def _section_menu(draft: _Draft) -> list[str]:
         ),
         "notion": f"루트 {len(space.notion.roots)}개" if space.notion else "꺼짐",
         "mcp": f"{draft.mcp_host}:{draft.mcp_port}",
+        "team": "ngrok" if draft.tunnel == "ngrok" else draft.public_url or "나만 쓰기",
     }
     return [f"{name}: {values[name]}" for name in SECTION_NAMES]
 
@@ -1115,6 +1172,7 @@ def _all_steps(*, quick: bool) -> list[_Step]:
         _setup_database,
         _setup_sources,
         _setup_mcp,
+        _setup_team,
     ]
 
 

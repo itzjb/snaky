@@ -22,6 +22,7 @@ from snaky.config import (
     Settings,
 )
 from snaky.core.doctor import Check
+from snaky.core.members import Access
 from snaky.setup import SetupError, SetupResult
 from snaky.setup_prompt import GoBack
 
@@ -47,12 +48,15 @@ def _make_settings(
         spaces={},
         mcp=McpConfig(host="0.0.0.0", port=mcp_port, space="default"),
         database=DatabaseConfig(mode=mode, port=port),
+        mcp_token="mcp-token-123",
     )
 
 
 def _any_settings() -> SimpleNamespace:
     """명령이 설정을 그대로 넘기는지만 볼 때 쓰는 대역."""
-    return SimpleNamespace(embeddings=SimpleNamespace(dim=8))
+    return SimpleNamespace(
+        embeddings=SimpleNamespace(dim=8), mcp=McpConfig(space="demo")
+    )
 
 
 def _make_setup_result(tmp_path: Path) -> SetupResult:
@@ -221,10 +225,11 @@ def test_bare_snaky_with_config_and_no_tty_runs_serve(
     [
         ("1\n", ["serve"]),
         ("\n", ["serve"]),
-        ("2\n4\n", ["chat"]),
-        ("3\ny\n", ["setup", "serve"]),
-        ("3\nn\n", ["setup"]),
-        ("4\n", []),
+        ("2\n5\n", ["chat"]),
+        ("3\n5\n", ["team"]),
+        ("4\ny\n", ["setup", "serve"]),
+        ("4\nn\n", ["setup"]),
+        ("5\n", []),
         ("", []),
     ],
 )
@@ -244,6 +249,7 @@ def test_bare_snaky_with_config_asks_serve_or_setup(
     monkeypatch.setattr(cli, "run_setup", fake_run_setup)
     monkeypatch.setattr(cli, "_start_server", lambda: seen.append("serve"))
     monkeypatch.setattr(cli, "_start_chat", lambda: seen.append("chat"))
+    monkeypatch.setattr(cli, "_open_team", lambda: seen.append("team"))
 
     result = runner.invoke(app, [], input=answers)
 
@@ -266,7 +272,7 @@ def test_back_from_settings_returns_to_start_menu(
     started: list[bool] = []
     monkeypatch.setattr(cli, "_start_server", lambda: started.append(True))
 
-    result = runner.invoke(app, [], input="3\n1\n")
+    result = runner.invoke(app, [], input="4\n1\n")
 
     assert result.exit_code == 0, result.output
     assert result.output.count("무엇을 할까요?") == 2
@@ -366,12 +372,22 @@ def test_serve_prepares_database_and_runs_supervisor(
 @pytest.mark.parametrize("columns", [90, 30])
 def test_server_header_fits_window(tmp_path: Path, columns: int) -> None:
     settings = _make_settings(tmp_path, mode="docker")
-    header = cli._server_header(settings, "http://localhost:8765/mcp", columns, False)
+    header = cli._server_header(settings, None, columns, False)
     lines = header.split("\n")
     assert "snaky 실행 중" in lines[0]
     assert ("Ctrl+C로 종료" in lines[0]) is (columns == 90)
     assert "    MCP     http://localhost:8765/mcp" in lines
     assert text_width(lines[0]) <= columns and text_width(lines[-1]) <= columns
+    assert "이 컴퓨터에서만" in header and "팀 코드" not in header
+
+
+def test_server_header_shows_invite_only_with_code(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path, mode="docker")
+    settings.mcp.public_url = "https://team.ngrok-free.app"
+    header = cli._server_header(settings, Access("7K4M-Q2XD", ""), 90, False)
+    assert "snaky https://team.ngrok-free.app/mcp" in header
+    assert "팀 코드: 7K4M-Q2XD" in header
+    assert "Bearer" not in header
 
 
 def test_serve_skips_docker_for_external_database(

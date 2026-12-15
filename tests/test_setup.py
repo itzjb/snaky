@@ -854,13 +854,13 @@ def test_reconfigure_menu_hides_secrets_and_runs_chosen_section(
     mcp_index = setup_mod.SECTION_NAMES.index("mcp") + 1
     prompter = FakePrompter(
         text={"MCP port": Script(["99999", "9001"])},
-        select={"무엇을 바꿀까요?": mcp_index, "MCP 접속 허용 범위": 1},
+        select={"무엇을 바꿀까요?": mcp_index},
     )
 
     run_setup(prompter)
 
     settings = load_settings(tmp_path / "snaky.yaml")
-    assert (settings.mcp.host, settings.mcp.port) == ("127.0.0.1", 9001)
+    assert settings.mcp.port == 9001
     menu = next(call[1] for call in prompter.select_calls if call[0] == "무엇을 바꿀까요?")
     for secret in ("sk-existing", "gh-old", "dc-old", "u:p@"):
         assert all(secret not in line for line in menu)
@@ -1224,11 +1224,11 @@ def test_back_from_section_discards_changes_and_shows_menu(
     _install_fakes(monkeypatch)
     before = (tmp_path / "snaky.yaml").read_bytes()
     prompter = FakePrompter(
-        text={"MCP port": GoBack()},
-        select={
-            "MCP 접속 허용 범위": Script([1, GoBack()]),
-            "무엇을 바꿀까요?": GoBack(),
+        text={
+            "MCP port": Script(["9001", GoBack()]),
+            "MCP 토큰": GoBack(),
         },
+        select={"무엇을 바꿀까요?": GoBack()},
     )
 
     with pytest.raises(GoBack):
@@ -1279,3 +1279,53 @@ def test_interrupting_checks_keeps_saved_settings(
 
     assert result.checks == []
     assert (tmp_path / "snaky.yaml").exists()
+
+
+TEAM_QUESTION = "팀원은 어떤 주소로 접속하나요?"
+
+
+@pytest.mark.parametrize(
+    ("choice", "expected"),
+    [
+        (0, ("127.0.0.1", "", "ngrok")),
+        (1, ("0.0.0.0", "http://192.168.0.12:8765", "none")),
+        (2, ("0.0.0.0", "https://wiki.example.com", "none")),
+        (3, ("0.0.0.0", "", "none")),
+    ],
+)
+def test_team_address_is_saved(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    choice: int,
+    expected: tuple[str, str, str],
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    monkeypatch.setattr(setup_mod, "lan_url", lambda port: f"http://192.168.0.12:{port}")
+    prompter = FakePrompter(
+        text={
+            "팀 주소 (예: https://wiki.example.com)": Script(
+                ["http://wiki.example.com", "wiki.example.com/mcp"]
+            )
+        },
+        select={TEAM_QUESTION: choice},
+    )
+
+    result = run_setup(prompter, section="team")
+
+    mcp = load_settings(tmp_path / "snaky.yaml").mcp
+    assert (mcp.host, mcp.public_url, mcp.tunnel) == expected
+    assert (result.mcp_token in format_setup_summary(result)) is (choice in (1, 3))
+
+
+def test_team_address_enter_keeps_current_choice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _write_existing(tmp_path)
+    _install_fakes(monkeypatch)
+    monkeypatch.setattr(setup_mod, "lan_url", lambda port: None)
+    run_setup(FakePrompter(select={TEAM_QUESTION: 0}), section="team")
+    run_setup(FakePrompter(), section="team")
+    assert load_settings(tmp_path / "snaky.yaml").mcp.tunnel == "ngrok"

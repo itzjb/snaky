@@ -14,6 +14,7 @@ from snaky.banner import ACCENT, DIM, WIDTH, open_screen, paint, text_width
 from snaky.config import Settings, load_settings, resolve_config_path
 from snaky.core.db import make_engine
 from snaky.core.doctor import run_doctor
+from snaky.core.members import Access
 from snaky.core.migrate import upgrade_database
 from snaky.core.postgres import ensure_postgres, password_from_url
 from snaky.core.tables import use_embedding_dim
@@ -28,9 +29,11 @@ from snaky.eval.runner import (
 from snaky.eval.scoring import Report, score
 from snaky.log import configure_logging
 from snaky.progress import pad, rule, use_color
+from snaky.progress import status as progress
 from snaky.serve.chat import run_chat
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
+from snaky.serve.share import local_url, team_address, uses_code
 from snaky.serve.supervisor import ensure_mcp_port_available, serve_all
 from snaky.setup import (
     SECTION_NAMES,
@@ -41,6 +44,7 @@ from snaky.setup import (
 )
 from snaky.setup_prompt import GoBack, default_prompter
 from snaky.status import collect_status
+from snaky.team import invite_lines, open_access, team_screen
 
 app = typer.Typer(
     invoke_without_command=True,
@@ -157,7 +161,9 @@ def _short_path(path: Path) -> str:
         return str(path)
 
 
-def _server_header(settings: Settings, url: str, columns: int, color: bool) -> str:
+def _server_header(
+    settings: Settings, access: Access | None, columns: int, color: bool
+) -> str:
     """터미널에서 서버를 켤 때 보여 주는 안내."""
     width = min(columns, WIDTH)
     title, hint = "snaky 실행 중", "Ctrl+C로 종료"
@@ -167,31 +173,37 @@ def _server_header(settings: Settings, url: str, columns: int, color: bool) -> s
         head += " " * gap + paint(hint, DIM, color=color)
     names = _source_names(settings).split(", ")
     facts = [
-        ("MCP", url),
+        ("MCP", f"{settings.mcp.public_url or local_url(settings.mcp)}/mcp"),
         ("소스", " · ".join(_SOURCE_LABELS.get(name, name) for name in names)),
         ("DB", settings.database.mode),
         ("설정", _short_path(resolve_config_path())),
     ]
     if len(settings.spaces) > 1:
         facts.insert(1, ("space", settings.mcp.space))
+    if not settings.mcp.public_url:
+        facts.append(("팀원", "아직 이 컴퓨터에서만 (메뉴의 '팀원'에서 열기)"))
+    elif access is None:
+        facts.append(("팀원", "등록 명령은 메뉴의 '팀원'에서"))
     lines = [head, ""]
     lines += [f"    {paint(pad(name, 8), DIM, color=color)}{value}" for name, value in facts]
+    if access is not None:
+        lines += ["", rule("팀원에게 보내기", columns, color)]
+        # 복사하기 쉽게 명령은 줄여 쓰지 않고 한 줄로 둔다
+        lines += [
+            f"    {line}" for line in invite_lines(settings, settings.mcp.public_url, access.code)
+        ]
     return "\n".join([*lines, "", rule("기록", columns, color)])
 
 
-def _print_banner(settings: Settings) -> None:
-    host = settings.mcp.host
-    if host in ("0.0.0.0", "::", ""):
-        host = "localhost"
-    url = f"http://{host}:{settings.mcp.port}/mcp"
+def _print_banner(settings: Settings, access: Access | None) -> None:
     if sys.stdout.isatty():
         columns = shutil.get_terminal_size().columns - 1
-        typer.echo(_server_header(settings, url, columns, use_color()))
+        typer.echo(_server_header(settings, access, columns, use_color()))
         return
     typer.echo(
         f"snaky 서버를 시작합니다 (space: {settings.mcp.space}, "
         f"소스: {_source_names(settings)}, "
-        f"MCP: {url}, "
+        f"MCP: {settings.mcp.public_url or local_url(settings.mcp)}/mcp, "
         f"DB: {settings.database.mode}, "
         f"설정: {resolve_config_path()})"
     )
@@ -223,17 +235,20 @@ def _root(
         if configured:
             try:
                 choice = default_prompter(back=False).select(
-                    "무엇을 할까요?", ["서버 시작", "채팅", "설정 바꾸기", "종료"]
+                    "무엇을 할까요?", ["서버 시작", "채팅", "팀원", "설정 바꾸기", "종료"]
                 )
             except (GoBack, KeyboardInterrupt, ClickAbort, typer.Abort):
                 return
-            if choice == 3:
+            if choice == 4:
                 return
             if choice == 0:
                 _start_server()
                 return
             if choice == 1:
                 _start_chat()
+                continue
+            if choice == 2:
+                _open_team()
                 continue
         try:
             result = _run_setup()
@@ -307,6 +322,40 @@ def _start_chat() -> None:
         raise typer.Exit(1) from exc
 
 
+def _open_team() -> None:
+    while True:
+        settings = _load_settings_or_exit()
+        try:
+            _prepare_database(settings)
+            change = team_screen(settings, default_prompter())
+        except Exception as exc:
+            typer.echo(f"팀원 화면을 열지 못했다: {exc}", err=True)
+            typer.echo("힌트: `snaky doctor`로 DB 상태를 확인하세요.", err=True)
+            raise typer.Exit(1) from exc
+        if not change:
+            return
+        try:
+            _run_setup("team")
+        except GoBack:
+            continue
+
+
+@app.command()
+def team() -> None:
+    """팀원에게 보낼 등록 명령과 코드를 보고, 연결을 끊는다."""
+    if not _stdin_is_tty():
+        typer.echo("팀원 화면은 터미널에서만 쓸 수 있습니다.", err=True)
+        raise typer.Exit(1)
+    open_screen(_version())
+    _open_team()
+
+
+def _access(settings: Settings) -> Access | None:
+    """팀 코드로 들어오는 주소일 때만 코드를 준비한다."""
+    url = settings.mcp.public_url
+    return open_access(settings) if url and uses_code(url) else None
+
+
 def _start_server() -> None:
     settings = _load_settings_or_exit()
     configure_logging(
@@ -315,8 +364,12 @@ def _start_server() -> None:
     try:
         _prepare_database(settings)
         ensure_mcp_port_available(settings.mcp.host, settings.mcp.port)
-        _print_banner(settings)
-        asyncio.run(serve_all(settings))
+        if settings.mcp.tunnel == "ngrok":
+            progress.update("ngrok", "팀 주소를 여는 중")
+        with team_address(settings) as settings:
+            progress.clear("ngrok")
+            _print_banner(settings, _access(settings))
+            asyncio.run(serve_all(settings))
     except (KeyboardInterrupt, ClickAbort):
         return
     except Exception as exc:
@@ -377,7 +430,9 @@ def mcp() -> None:
     settings = _load_settings_or_exit()
     configure_logging()
 
-    asyncio.run(serve_mcp(settings))
+    with team_address(settings) as settings:
+        _access(settings)
+        asyncio.run(serve_mcp(settings))
 
 
 @app.command()

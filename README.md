@@ -41,14 +41,14 @@ snaky
 - 설정이 있을 때 `snaky setup`을 실행하면 바꿀 항목을 고르는 메뉴가 나온다. 항목을 바로 지정할 수도 있다.
 
 ```bash
-snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
+snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp, team
 ```
 
 - 기존 토큰·API 키는 빈 입력 시 유지된다. 단, LLM·임베딩 주소를 바꾸면 이전 키를 새 서버로 보내지 않고 다시 묻는다.
 - 이전 `snaky.yaml`은 `snaky.yaml.bak`으로 하나 남긴다.
 - 끝까지 진행해야 저장한다. 중간에 나가면 기존 설정 파일은 바뀌지 않는다.
 - 비TTY 환경에서 설정 없이 `snaky`를 실행하면 setup을 시작하지 않고 `snaky setup` 안내 후 종료한다.
-- 설정이 있으면 `snaky`는 서버 시작, 채팅, 설정 변경 중 무엇을 할지 묻는다. 비TTY 환경(systemd, Docker 등)에서는 묻지 않고 바로 서버를 시작한다.
+- 설정이 있으면 `snaky`는 서버 시작, 채팅, 팀원, 설정 변경 중 무엇을 할지 묻는다. 비TTY 환경(systemd, Docker 등)에서는 묻지 않고 바로 서버를 시작한다.
 
 ## 설정 위치
 
@@ -72,6 +72,7 @@ snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
 | `snaky serve` | worker + MCP + Discord 봇을 한 프로세스에서 포그라운드 실행 |
 | `snaky chat` | 모은 기록에 묻고 근거와 함께 답받기. 이어지는 질문 가능, `/bye`로 종료 |
 | `snaky doctor` | 설정·DB·LLM·임베딩·wiki_root 연결 점검 |
+| `snaky team` | 팀원에게 보낼 등록 명령과 팀 코드 보기, 연결 끊기, 팀 주소 바꾸기 |
 | `snaky status` | 설정 경로, space, 소스, DB 연결, MCP 포트, 대기/실패 job, 최근 wiki 변경 요약 |
 | `snaky eval` | 평가 세트 실행 (개발용, 저장소의 `eval/` 데이터 필요) |
 | `snaky wiki rollback <space> <sha>` | 위키를 지정 커밋으로 되돌리기 |
@@ -82,16 +83,34 @@ snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
 - Discord 설정이 없으면 Discord 봇만 건너뛰고 worker·MCP는 실행한다.
 - Discord 로그인에 실패해도 worker·MCP는 계속 실행하며, Discord 오류는 로그에 남는다.
 
-## Claude Code MCP 등록
+## 팀원에게 MCP 열어 주기
 
-- `setup` 완료 시 현재 토큰과 포트가 포함된 명령을 보여준다. 수동 예시:
+`snaky` 메뉴의 **팀원**(또는 `snaky team`)에서 팀원이 들어올 주소를 고른다.
+
+| 주소 | 들어오는 방법 | 알맞은 경우 |
+|------|---------------|-------------|
+| ngrok | 팀 코드 | 도메인 없이 어디서든. 서버를 켤 때 터널을 함께 연다 |
+| 내 도메인 | 팀 코드 | Cloudflare 터널이나 리버스 프록시가 이미 있을 때 |
+| 같은 와이파이 | 공용 토큰 | 같은 네트워크 안에서만 쓸 때 |
+| 나만 쓰기 | 공용 토큰 | 이 컴퓨터에서만 쓸 때 (기본값) |
+
+ngrok은 먼저 [설치](https://ngrok.com/download)하고 `ngrok config add-authtoken <토큰>`을 한 번 실행해 둔다.
+
+팀 코드를 쓰는 주소라면 서버 화면에 팀원에게 보낼 내용이 나온다.
 
 ```bash
-claude mcp add --transport http snaky http://localhost:8765/mcp --header "Authorization: Bearer <MCP 토큰>"
+claude mcp add --transport http snaky https://우리팀.ngrok-free.app/mcp
 ```
 
-- 다른 머신에서 접속할 때는 `localhost` 대신 서버 host를 쓴다. 방화벽·리버스 프록시로 MCP 포트(기본 8765)를 노출할 수 있다.
-- 토큰은 `~/.config/snaky/.env`의 `SNAKY_MCP_TOKEN` 값이다.
+1. 팀원이 위 명령을 실행한다.
+2. Claude Code의 `/mcp`에서 Authenticate를 누른다.
+3. 열린 페이지에 이름과 팀 코드를 넣는다.
+
+- 팀 코드는 처음 들어올 때만 쓴다. 코드를 새로 만들어도 이미 연결된 사람은 끊기지 않는다.
+- 코드를 아는 사람은 모은 기록을 모두 볼 수 있다. 팀을 나간 사람은 **팀원** 화면에서 연결을 끊고 코드도 새로 만든다.
+- 10분 안에 코드를 20번 틀리면 10분 동안 새 연결을 막는다.
+- 공용 토큰(`~/.config/snaky/.env`의 `SNAKY_MCP_TOKEN`)으로 등록한 연결은 주소를 바꾼 뒤에도 그대로 쓸 수 있다.
+- 서버는 이 컴퓨터와 팀 주소로 온 요청만 받는다. 다른 주소로 오면 `421 Invalid Host header`로 거절한다.
 
 ## Discord 봇 준비
 
@@ -152,5 +171,5 @@ uv run pyright
 - 설정 파일을 못 읽음: `snaky.yaml` 문법과 `SNAKY_CONFIG`·`SNAKY_HOME` 경로를 확인한다. 예시는 `snaky.example.yaml`.
 - Docker 오류: `docker info`로 daemon을 확인하고 5433 포트 충돌 여부를 본다. 다른 포트는 `snaky setup`의 Docker 포트에서 바꾼다.
 - Discord 봇이 응답하지 않음: 토큰, Message Content Intent, 서버 초대·채널 권한을 확인하고 `snaky serve` 로그에서 Discord 오류를 본다.
-- MCP 연결 실패: 8765 포트 사용 여부와 `Authorization: Bearer` 토큰 일치 여부를 확인한다.
+- MCP 연결 실패: 8765 포트 사용 여부와 `Authorization: Bearer` 토큰 일치 여부를 확인한다. `421`이 나오면 팀 주소가 실제 접속 주소와 같은지 **팀원** 화면에서 확인한다.
 - 비밀 값은 `snaky.yaml`·로그·`doctor`·`status`에 표시되지 않는다. 키·토큰 문제는 `.env`를 직접 확인한다.
