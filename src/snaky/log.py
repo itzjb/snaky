@@ -23,6 +23,7 @@ _LABELS = (
     ("snaky.collectors.discord", "Discord"),
     ("snaky.serve.discord_app", "Discord"),
     ("snaky.wiki", "위키"),
+    ("snaky.serve.share", "MCP"),
     ("discord", "Discord"),
     ("uvicorn", "MCP"),
     ("mcp", "MCP"),

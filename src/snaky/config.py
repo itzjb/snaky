@@ -49,6 +49,10 @@ class McpConfig(BaseModel):
     host: str = "0.0.0.0"
     port: int = 8765
     space: str
+    # 팀원이 들어오는 주소. 비어 있으면 이 컴퓨터에서만 쓴다
+    public_url: str = ""
+    # ngrok이면 서버를 켤 때 터널을 열고 public_url을 그 주소로 채운다
+    tunnel: Literal["none", "ngrok"] = "none"
 
 
 class DatabaseConfig(BaseModel):

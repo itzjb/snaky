@@ -7,9 +7,11 @@ import contextlib
 import difflib
 from datetime import UTC, datetime
 from typing import Any, cast
+from urllib.parse import urlsplit
 
 import uvicorn
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -21,6 +23,7 @@ from snaky.core.tables import wiki_changes
 from snaky.core.types import SourceItem
 from snaky.search.searcher import Scope, Searcher
 from snaky.serve.auth import ASGIApp, BearerAuthMiddleware
+from snaky.serve.share import ANY_HOST, LOCAL_HOSTS
 from snaky.wiki.repo import WikiRepo
 
 INSTRUCTIONS = """권장 사용 순서
@@ -70,13 +73,30 @@ def _parse_since(since: str) -> datetime:
     return parsed
 
 
+def _allowed_addresses(settings: Settings) -> TransportSecuritySettings:
+    """이 컴퓨터와 팀 주소로 온 요청만 받는다. 악성 웹 페이지가 우회해 들어오는 것을 막는다."""
+    hosts = [*LOCAL_HOSTS[:2], "[::1]"]
+    if settings.mcp.host not in (*ANY_HOST, *LOCAL_HOSTS):
+        hosts.append(settings.mcp.host)
+    allowed = [f"{host}:*" for host in hosts]
+    origins = [f"http://{host}:*" for host in hosts]
+    if settings.mcp.public_url:
+        allowed.append(urlsplit(settings.mcp.public_url).netloc)
+        origins.append(settings.mcp.public_url)
+    return TransportSecuritySettings(allowed_hosts=allowed, allowed_origins=origins)
+
+
 def build_server(settings: Settings, engine: AsyncEngine, llm: LLM) -> FastMCP:
     """설정·DB·LLM 으로 MCP 서버와 도구 5개를 만든다."""
     space = settings.mcp.space
     repo = WikiRepo(settings.wiki_root / space)
     searcher = Searcher(engine, llm)
 
-    server = FastMCP("snaky", instructions=INSTRUCTIONS)
+    server = FastMCP(
+        "snaky",
+        instructions=INSTRUCTIONS,
+        transport_security=_allowed_addresses(settings),
+    )
 
     @server.tool()
     async def search(query: str, scope: str = "all", limit: int = 10) -> list[dict[str, Any]]:
