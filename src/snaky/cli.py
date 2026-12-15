@@ -28,6 +28,7 @@ from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 from snaky.serve.supervisor import ensure_mcp_port_available, serve_all
 from snaky.setup import SetupError, SetupResult, format_setup_summary, run_setup
+from snaky.status import collect_status
 
 app = typer.Typer(
     invoke_without_command=True,
@@ -210,6 +211,17 @@ def doctor() -> None:
         typer.echo(f"{status}  {check.name:<{name_width}}  {check.detail}")
     if not all(check.ok for check in checks):
         raise typer.Exit(1)
+
+
+@app.command()
+def status() -> None:
+    """설정·DB·MCP·작업 큐의 로컬 상태를 요약한다."""
+    settings = _load_settings_or_exit()
+    typer.echo(f"설정: {resolve_config_path()}")
+    typer.echo(f"space: {settings.mcp.space}")
+    typer.echo(f"소스: {_source_names(settings)}")
+    for item in asyncio.run(collect_status(settings)):
+        typer.echo(f"{item.label}: {item.value}")
 
 
 @app.command()
