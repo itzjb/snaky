@@ -144,6 +144,38 @@ def test_median_seconds_uses_bot_answers_only():
     assert report.median_seconds == 3.0
 
 
+def test_timing_medians_use_bot_answers_with_timings_only():
+    question = make_question(must_include=[])
+    answers = [
+        make_answer(timings={"search": 2.0, "llm": 4.0, "other": 0.5}),
+        make_answer(timings={"search": 4.0, "llm": 8.0, "other": 1.5}),
+        make_answer(timings=None),
+        make_answer(
+            path="mcp",
+            timings={"search": 100.0, "llm": 100.0, "other": 100.0},
+        ),
+    ]
+
+    report = score([question], answers, {})
+
+    assert report.timing_medians == {"search": 3.0, "llm": 6.0, "other": 1.0}
+
+
+def test_timing_medians_none_without_bot_timings():
+    question = make_question(must_include=[])
+    answers = [
+        make_answer(timings=None),
+        make_answer(
+            path="mcp",
+            timings={"search": 1.0, "llm": 2.0, "other": 0.5},
+        ),
+    ]
+
+    report = score([question], answers, {})
+
+    assert report.timing_medians is None
+
+
 def test_score_rejects_unknown_question_id():
     with pytest.raises(ValueError):
         score([make_question()], [make_answer(question_id="nope")], {})
