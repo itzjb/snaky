@@ -436,6 +436,69 @@ def _check_vectors(settings: Settings) -> None:
 
 
 @app.command()
+def digest() -> None:
+    """모아 둔 Discord 대화를 지금 주제별로 정리해 검색과 위키에 넣는다."""
+    settings = _load_settings_or_exit()
+    sources = {
+        name: config.discord
+        for name, config in settings.spaces.items()
+        if config.discord is not None
+    }
+    if not sources:
+        typer.echo("Discord가 설정돼 있지 않습니다. `snaky setup discord`로 연결하세요.", err=True)
+        raise typer.Exit(1)
+
+    from snaky.core.llm import LLMClient
+    from snaky.search.indexer import Indexer
+    from snaky.wiki.digest import ChannelResult, run_digest
+
+    async def run() -> list[ChannelResult]:
+        engine = make_engine(settings.database_url)
+        llm = LLMClient(settings.llm, settings.embeddings)
+        indexer = Indexer(engine, llm)
+        try:
+            return [
+                result
+                for name, source in sources.items()
+                for result in await run_digest(
+                    engine, llm, indexer, name, source, everything=True
+                )
+            ]
+        finally:
+            await llm.aclose()
+            await engine.dispose()
+
+    configure_logging()
+    serving = asyncio.run(check_mcp(settings)).ok
+    if not serving:
+        typer.echo("서버가 꺼져 있어, 마지막으로 켰을 때까지 받은 대화만 정리합니다.")
+    try:
+        _prepare_database(settings)
+        _check_vectors(settings)
+        results = asyncio.run(run())
+    except (KeyboardInterrupt, ClickAbort):
+        typer.echo("멈췄습니다. 정리하지 못한 대화는 다음에 다시 합니다.")
+        raise typer.Exit(1) from None
+    except Exception as exc:
+        typer.echo(f"대화를 정리하지 못했습니다: {exc}", err=True)
+        raise typer.Exit(1) from exc
+    if not results:
+        typer.echo("새로 정리할 대화가 없습니다.")
+        return
+    for result in results:
+        mark = "✗" if result.error else "✓"
+        typer.echo(
+            f"{mark} #{result.channel}  메시지 {result.messages:,}건 → 주제 {result.topics:,}개"
+        )
+        if result.error:
+            typer.echo(f"  남은 대화는 다음에 다시 합니다: {result.error}")
+    if not serving and any(result.topics for result in results):
+        typer.echo("위키에는 `snaky`로 서버를 켜면 씁니다.")
+    if any(result.error for result in results):
+        raise typer.Exit(1)
+
+
+@app.command()
 def reindex() -> None:
     """기록과 위키를 다시 나누고 임베딩한다. 임베딩 모델을 바꾼 뒤에도 쓴다."""
     settings = _load_settings_or_exit()
