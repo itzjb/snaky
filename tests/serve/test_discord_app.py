@@ -7,6 +7,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import discord
+import pytest
 from sqlalchemy import select
 
 from snaky.config import (
@@ -24,7 +26,7 @@ from snaky.core.types import Kind, SourceItemIn
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.serve.answer import AnswerResult
-from snaky.serve.discord_app import AppContext, handle_mention
+from snaky.serve.discord_app import AppContext, SnakyDiscord, handle_mention, run_discord
 from snaky.wiki.repo import WikiRepo
 
 SPACE = "demo"
@@ -176,3 +178,30 @@ async def test_mention_outside_allowed_channel_still_answers_but_not_stored(
         .all()
     )
     assert stored == []
+
+
+async def test_run_discord_does_not_warn_about_unused_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(discord.VoiceClient, "warn_nacl", True)
+    monkeypatch.setattr(discord.VoiceClient, "warn_dave", True)
+    started: list[str] = []
+
+    async def start(_client: discord.Client, token: str) -> None:
+        started.append(token)
+
+    monkeypatch.setattr(SnakyDiscord, "start", start)
+    settings = Settings(
+        llm=EndpointConfig(base_url="https://llm.test/v1", model="llm"),
+        embeddings=EmbeddingConfig(base_url="https://llm.test/v1", model="embed", dim=8),
+        database_url="postgresql+psycopg://snaky:pw@127.0.0.1:1/snaky",
+        wiki_root=tmp_path,
+        spaces={},
+        mcp=McpConfig(space="default"),
+        discord_token="test-token",
+    )
+
+    await run_discord(settings)
+
+    assert started == ["test-token"]
+    assert "voice" not in caplog.text

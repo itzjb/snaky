@@ -246,6 +246,9 @@ async def run_discord(settings: Settings, stop: asyncio.Event | None = None) -> 
             indexer=Indexer(engine, llm),
             repo=repo,
         )
+    # 음성 채널은 쓰지 않으므로 음성 패키지가 없다는 경고를 끈다
+    discord.VoiceClient.warn_nacl = False
+    discord.VoiceClient.warn_dave = False
     client = SnakyDiscord(settings, contexts)
     watcher: asyncio.Task[None] | None = None
     if stop is not None:
