@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from snaky.core.items import get_items
 from snaky.core.llm import EMBED_ERRORS, LLM, LLMOutputError
+from snaky.core.properties import item_body
 from snaky.core.tables import chunks, items
 from snaky.core.types import Kind, SourceItem
 from snaky.search.chunking import CHUNK_CHARS, chunk_text
@@ -54,7 +55,8 @@ def _item_texts(item: SourceItem) -> list[str]:
         # 나뉜 조각만 봐도 무슨 얘기인지 알 수 있게 조각마다 제목을 붙인다
         room = CHUNK_CHARS - len(item.title) - 2
         return [f"{item.title}\n\n{part}" for part in chunk_text(item.content, max(room, 400))]
-    return chunk_text(f"{item.title}\n\n{item.content}" if item.title else item.content)
+    body = item_body(item)
+    return chunk_text(f"{item.title}\n\n{body}" if item.title else body)
 
 
 class WikiPages(Protocol):

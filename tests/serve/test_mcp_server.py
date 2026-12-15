@@ -214,6 +214,7 @@ async def test_get_source_accepts_s_prefix_and_context(db, tmp_path):
         "created_at",
         "url",
         "content",
+        "properties",
         "deleted",
     }
 

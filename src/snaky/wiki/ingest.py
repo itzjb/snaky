@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from snaky.core.items import get_items
 from snaky.core.llm import LLM, LLMOutputError
+from snaky.core.properties import item_body
 from snaky.core.tables import episodes, wiki_changes
 from snaky.core.types import SourceItem
 from snaky.search.indexer import Indexer
@@ -120,19 +121,6 @@ class IngestResult(BaseModel):
     errors: list[str]
 
 
-def _prompt_content(item: SourceItem) -> str:
-    """본문 앞에 Notion DB 속성을 붙인다. DB 행은 본문 없이 속성만 있는 경우가 많다."""
-    properties = item.metadata.get("properties")
-    lines: list[str] = []
-    if isinstance(properties, dict):
-        for name, value in properties.items():
-            if value in (None, "", [], {}) or value == item.title:
-                continue
-            text = ", ".join(map(str, value)) if isinstance(value, list) else str(value)
-            lines.append(f"- {name}: {text}")
-    return "\n".join([*lines, item.content]).strip()[:ITEM_CONTENT_LIMIT]
-
-
 def prompt_items(items: list[SourceItem]) -> list[dict[str, object]]:
     return [
         {
@@ -141,7 +129,7 @@ def prompt_items(items: list[SourceItem]) -> list[dict[str, object]]:
             "date": f"{item.created_at:%Y-%m-%d}",
             "author": item.author or "",
             "title": item.title or "",
-            "content": _prompt_content(item),
+            "content": item_body(item)[:ITEM_CONTENT_LIMIT],
             "diff": item.metadata.get("diff") or "",
         }
         for item in items

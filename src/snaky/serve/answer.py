@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from snaky.core.items import get_items
 from snaky.core.llm import LLM
+from snaky.core.properties import item_body
 from snaky.core.types import SourceItem
 from snaky.search.searcher import Searcher, SearchHit
 from snaky.wiki.footnotes import source_label
@@ -75,7 +76,7 @@ def _prompt_item(item: SourceItem) -> dict[str, Any]:
         "date": item.created_at.date().isoformat(),
         "author": item.author or "",
         "title": item.title or "",
-        "content": item.content,
+        "content": item_body(item),
         "url": item.url,
     }
 

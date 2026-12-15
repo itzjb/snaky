@@ -25,6 +25,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.items import get_items, neighbors
 from snaky.core.llm import LLM, LLMClient
+from snaky.core.properties import property_texts
 from snaky.core.tables import wiki_changes
 from snaky.core.types import Kind, SourceItem
 from snaky.search.searcher import Scope, Searcher
@@ -68,6 +69,7 @@ def _source_dict(item: SourceItem) -> dict[str, Any]:
         "created_at": item.created_at.isoformat(),
         "url": item.url,
         "content": item.content,
+        "properties": property_texts(item),
         "deleted": item.deleted,
     }
 
