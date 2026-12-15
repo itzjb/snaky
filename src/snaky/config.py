@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -51,8 +51,15 @@ class McpConfig(BaseModel):
     space: str
 
 
+class DatabaseConfig(BaseModel):
+    mode: Literal["docker", "external"] = "external"
+    port: int = 5433
+
+
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="SNAKY_", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_prefix="SNAKY_", env_nested_delimiter="__", extra="ignore"
+    )
 
     _yaml_file: ClassVar[str | None] = None
 
@@ -62,6 +69,7 @@ class Settings(BaseSettings):
     wiki_root: Path
     spaces: dict[str, SpaceConfig]
     mcp: McpConfig
+    database: DatabaseConfig = Field(default_factory=DatabaseConfig)
 
     github_token: str = ""
     discord_token: str = ""
@@ -77,23 +85,42 @@ class Settings(BaseSettings):
         dotenv_settings: PydanticBaseSettingsSource,
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
-        sources: list[PydanticBaseSettingsSource] = [init_settings, env_settings]
+        sources: list[PydanticBaseSettingsSource] = [
+            init_settings,
+            env_settings,
+            dotenv_settings,
+        ]
         if cls._yaml_file is not None and Path(cls._yaml_file).exists():
             sources.append(YamlConfigSettingsSource(settings_cls, yaml_file=cls._yaml_file))
         return tuple(sources)
 
 
+def config_dir() -> Path:
+    home = os.environ.get("SNAKY_HOME")
+    if home:
+        return Path(home).expanduser()
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".config"
+    return base / "snaky"
+
+
+def resolve_config_path() -> Path:
+    env_path = os.environ.get("SNAKY_CONFIG")
+    if env_path:
+        return Path(env_path).expanduser()
+    return config_dir() / "snaky.yaml"
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """설정을 읽는다.
 
-    경로 우선순위: 인자 → `SNAKY_CONFIG` 환경 변수 → `./snaky.yaml`.
-    환경 변수 값은 yaml 값보다 우선한다.
+    경로 우선순위: 인자 → `SNAKY_CONFIG` 환경 변수 → `SNAKY_HOME`/XDG 디렉터리의 `snaky.yaml`.
+    같은 디렉터리의 `.env`를 자동으로 읽으며, 우선순위는 init > 환경 변수 > `.env` > yaml 이다.
     """
     if path is None:
-        env_path = os.environ.get("SNAKY_CONFIG")
-        path = Path(env_path) if env_path else Path("snaky.yaml")
+        path = resolve_config_path()
     Settings._yaml_file = str(path)
     try:
-        return Settings()  # pyright: ignore[reportCallIssue]
+        return Settings(_env_file=str(path.parent / ".env"))  # pyright: ignore[reportCallIssue]
     finally:
         Settings._yaml_file = None

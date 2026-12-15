@@ -1,7 +1,8 @@
 # snaky 설정 예시. 복사해서 snaky.yaml로 쓴다.
-# 비밀 값은 여기 쓰지 말고 .env(SNAKY_ 접두사)로 넘긴다.
+# 비밀 값(LLM·임베딩 API 키, GitHub/Discord/Notion/MCP 토큰, DB URL)은 여기 쓰지 말고
+# 같은 디렉터리의 .env(SNAKY_ 접두사, 예: SNAKY_DATABASE_URL)로 넘긴다. .env는 자동으로 로드된다.
 # 아래 주소는 docker compose 내부 기준이다. 호스트에서 직접 실행할 때는
-# database_url을 postgresql+psycopg://snaky:snaky@localhost:5433/snaky로 바꾼다.
+# .env의 SNAKY_DATABASE_URL을 postgresql+psycopg://snaky:snaky@localhost:5433/snaky로 바꾼다.
 
 llm:
   # 호스트에서 띄운 LLM. compose가 host.docker.internal을 호스트로 연결한다.
@@ -16,7 +17,12 @@ embeddings:
   api_key: none
   dim: 1024
 
-database_url: postgresql+psycopg://snaky:snaky@postgres:5432/snaky
+# DB URL은 .env에만 쓴다. 예: SNAKY_DATABASE_URL=postgresql+psycopg://snaky:snaky@postgres:5432/snaky
+# (호스트에서 직접 실행할 때는 localhost:5433)
+# DB 관리 방식(선택). 생략하면 external이다. docker면 snaky가 컨테이너를 관리한다.
+database:
+  mode: external
+  # port: 5433
 wiki_root: /srv/snaky/wiki
 
 spaces:
