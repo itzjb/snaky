@@ -158,3 +158,11 @@ wiki_changes = Table(
     Column("error", Text),
     CheckConstraint("kind IN ('ingest', 'rollback')", name="ck_wiki_changes_kind"),
 )
+
+
+def use_embedding_dim(dim: int) -> None:
+    """설정의 임베딩 차원을 벡터 열에 반영한다. 엔진을 만들기 전에 부른다.
+
+    `.env`와 YAML 값은 `os.environ`에 없으므로 import 시점의 DIM만으로는 알 수 없다.
+    """
+    chunks.c.embedding.type.dim = dim  # pyright: ignore[reportAttributeAccessIssue]

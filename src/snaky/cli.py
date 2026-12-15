@@ -14,6 +14,7 @@ from snaky.core.db import make_engine
 from snaky.core.doctor import run_doctor
 from snaky.core.migrate import upgrade_database
 from snaky.core.postgres import ensure_postgres, password_from_url
+from snaky.core.tables import use_embedding_dim
 from snaky.eval.questions import load_questions
 from snaky.eval.runner import (
     DEFAULT_MCP_COMMAND,
@@ -96,7 +97,7 @@ def _stdin_is_tty() -> bool:
 
 def _load_settings_or_exit() -> Settings:
     try:
-        return load_settings()
+        settings = load_settings()
     except Exception as exc:
         typer.echo(f"설정을 읽지 못했다: {exc}", err=True)
         typer.echo(
@@ -104,6 +105,8 @@ def _load_settings_or_exit() -> Settings:
             err=True,
         )
         raise typer.Exit(1) from exc
+    use_embedding_dim(settings.embeddings.dim)
+    return settings
 
 
 def _run_setup() -> None:

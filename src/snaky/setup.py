@@ -29,6 +29,7 @@ from snaky.config import (
 from snaky.core.doctor import Check, run_doctor
 from snaky.core.migrate import upgrade_database
 from snaky.core.postgres import database_url, ensure_postgres, password_from_url
+from snaky.core.tables import use_embedding_dim
 from snaky.setup_discovery import (
     DiscordChannel,
     DiscordGuild,
@@ -546,6 +547,7 @@ def run_setup(
         dim_raw = _ask_text(active, "임베딩 차원", default_dim)
         emb_dim = _parse_int(dim_raw, "임베딩 차원", minimum=1)
 
+    use_embedding_dim(emb_dim)
     database, db_url = _prepare_database(active, existing, existing_db_url)
 
     old_github = old_space.github if old_space is not None else None

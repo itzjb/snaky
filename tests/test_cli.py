@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Literal
 
 import pytest
@@ -47,6 +48,11 @@ def _make_settings(
     )
 
 
+def _any_settings() -> SimpleNamespace:
+    """명령이 설정을 그대로 넘기는지만 볼 때 쓰는 대역."""
+    return SimpleNamespace(embeddings=SimpleNamespace(dim=8))
+
+
 def _make_setup_result(tmp_path: Path) -> SetupResult:
     return SetupResult(
         config_path=tmp_path / "snaky.yaml",
@@ -69,7 +75,7 @@ def test_worker_exits_1_when_settings_fail(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_worker_runs_run_worker_with_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = object()
+    settings = _any_settings()
     monkeypatch.setattr(snaky.cli, "load_settings", lambda: settings)
     calls: list[object] = []
 
@@ -86,7 +92,7 @@ def test_worker_runs_run_worker_with_settings(monkeypatch: pytest.MonkeyPatch) -
 
 
 def test_mcp_command_serves_with_loaded_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    settings = object()
+    settings = _any_settings()
     served: list[object] = []
 
     async def fake_serve(received: object) -> None:
@@ -332,7 +338,7 @@ def test_settings_error_includes_setup_and_example_hints(
 def test_mcp_command_configures_logging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    settings = object()
+    settings = _any_settings()
     calls: list[str] = []
 
     async def fake_serve(received: object) -> None:

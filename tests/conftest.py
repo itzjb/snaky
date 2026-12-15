@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from snaky.core.llm import FakeLLM
 from snaky.core.migrate import upgrade_database
+from snaky.core.tables import chunks, use_embedding_dim
 
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
 
@@ -25,6 +26,14 @@ def _async_url(url: str) -> str:
 
 def _database_url() -> str:
     return _async_url(os.environ.get("SNAKY_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL))
+
+
+@pytest.fixture(autouse=True)
+def _restore_embedding_dim() -> Iterator[None]:
+    """CLI·setup 테스트가 바꾼 전역 벡터 차원이 DB 테스트로 새지 않게 한다."""
+    dim = chunks.c.embedding.type.dim  # pyright: ignore[reportAttributeAccessIssue]
+    yield
+    use_embedding_dim(dim)
 
 
 @pytest.fixture(scope="session")
