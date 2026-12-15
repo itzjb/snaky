@@ -1,0 +1,208 @@
+"""Docker 기반 Postgres 컨테이너 관리."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from collections.abc import Callable
+from typing import cast
+from urllib.parse import quote
+
+from sqlalchemy.engine import make_url
+
+IMAGE = "pgvector/pgvector:pg16"
+CONTAINER = "snaky-postgres"
+VOLUME = "snaky-pgdata"
+MANAGED_LABEL = "snaky.managed=true"
+
+READY_INTERVAL = 1.0
+
+Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+
+class PostgresError(RuntimeError):
+    """Docker Postgres 관리 중 발생한 오류."""
+
+
+def database_url(port: int, password: str) -> str:
+    quoted = quote(password, safe="")
+    return f"postgresql+psycopg://snaky:{quoted}@127.0.0.1:{port}/snaky"
+
+
+def password_from_url(url: str) -> str:
+    return make_url(url).password or ""
+
+
+def _default_runner(args: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(args, capture_output=True, text=True, check=False)
+
+
+def _call(
+    runner: Runner, args: list[str], action: str
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return runner(args)
+    except FileNotFoundError as exc:
+        raise PostgresError(
+            "Docker CLI를 찾을 수 없습니다. Docker를 설치하고 `docker` 명령이 PATH에 "
+            "있는지 확인하세요."
+        ) from exc
+    except OSError as exc:
+        raise PostgresError(
+            f"Docker 명령을 실행하지 못했습니다 ({action}): {exc}. "
+            "Docker 데몬이 실행 중인지 확인하세요."
+        ) from exc
+
+
+def _run(
+    args: list[str], runner: Runner, *, action: str
+) -> subprocess.CompletedProcess[str]:
+    result = _call(runner, args, action)
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        message = f"Docker 명령 실패 ({action}): `{' '.join(args[:3])}`"
+        if detail:
+            message += f" — {detail}"
+        message += "\nDocker가 설치되어 있고 데몬이 실행 중인지 확인하세요."
+        raise PostgresError(message)
+    return result
+
+
+def _as_dict(value: object) -> dict[str, object]:
+    if isinstance(value, dict):
+        return cast(dict[str, object], value)
+    return {}
+
+
+def _inspect(runner: Runner) -> dict[str, object] | None:
+    args = [
+        "docker",
+        "inspect",
+        "--type",
+        "container",
+        "--format",
+        "{{json .}}",
+        CONTAINER,
+    ]
+    result = _call(runner, args, "컨테이너 확인")
+    if result.returncode != 0:
+        return None
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise PostgresError(
+            f"컨테이너 '{CONTAINER}' 정보를 해석하지 못했습니다: {exc}"
+        ) from exc
+    if not isinstance(data, dict):
+        raise PostgresError(f"컨테이너 '{CONTAINER}' 정보 형식이 올바르지 않습니다.")
+    return cast(dict[str, object], data)
+
+
+def _validate_existing(data: dict[str, object], port: int, password: str) -> bool:
+    """관리 컨테이너의 label·포트·비밀번호를 검사하고 실행 여부를 반환한다."""
+    config = _as_dict(data.get("Config"))
+    labels = _as_dict(config.get("Labels"))
+    label_key, label_value = MANAGED_LABEL.split("=", 1)
+    if labels.get(label_key) != label_value:
+        raise PostgresError(
+            f"같은 이름의 컨테이너 '{CONTAINER}'가 있지만 snaky가 관리하는 컨테이너가 "
+            f"아닙니다(label {MANAGED_LABEL} 없음). 기존 컨테이너를 건드리지 않았습니다. "
+            "수동으로 정리하거나 컨테이너 이름을 변경하세요."
+        )
+
+    network = _as_dict(data.get("NetworkSettings"))
+    ports = _as_dict(network.get("Ports"))
+    bindings = ports.get("5432/tcp")
+    current_port: str | None = None
+    if isinstance(bindings, list) and bindings:
+        first = _as_dict(bindings[0])
+        host_port = first.get("HostPort")
+        if isinstance(host_port, str):
+            current_port = host_port
+    if current_port != str(port):
+        raise PostgresError(
+            f"관리 컨테이너 '{CONTAINER}'의 호스트 포트({current_port or '없음'})가 "
+            f"설정 포트({port})와 다릅니다. 설정의 database.port를 맞추거나 "
+            f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요."
+        )
+
+    env_entries = config.get("Env")
+    current_password: str | None = None
+    if isinstance(env_entries, list):
+        for entry in env_entries:
+            if isinstance(entry, str) and entry.startswith("POSTGRES_PASSWORD="):
+                current_password = entry.split("=", 1)[1]
+                break
+    if current_password != password:
+        raise PostgresError(
+            f"관리 컨테이너 '{CONTAINER}'의 비밀번호(POSTGRES_PASSWORD)가 현재 설정과 "
+            "다릅니다. 기존 .env의 DB URL을 유지하거나 "
+            f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요."
+        )
+
+    state = _as_dict(data.get("State"))
+    return state.get("Running") is True
+
+
+def _wait_ready(
+    runner: Runner, *, timeout: float, sleep: Callable[[float], None]
+) -> None:
+    args = ["docker", "exec", CONTAINER, "pg_isready", "-U", "snaky", "-d", "snaky"]
+    waited = 0.0
+    last_detail = ""
+    while True:
+        result = _call(runner, args, "Postgres 준비 확인")
+        if result.returncode == 0:
+            return
+        last_detail = (result.stderr or result.stdout or "").strip()
+        if waited >= timeout:
+            detail = f" ({last_detail})" if last_detail else ""
+            raise PostgresError(
+                f"Postgres 컨테이너 '{CONTAINER}'가 {timeout:g}초 안에 준비되지 "
+                f"않았습니다{detail}. `docker logs {CONTAINER}`로 상태를 확인하세요."
+            )
+        interval = min(READY_INTERVAL, timeout - waited)
+        sleep(interval)
+        waited += interval
+
+
+def ensure_postgres(
+    port: int,
+    password: str,
+    *,
+    runner: Runner = _default_runner,
+    timeout: float = 30.0,
+    sleep: Callable[[float], None] = time.sleep,
+) -> None:
+    """Docker Postgres 컨테이너를 생성·시작하고 준비될 때까지 기다린다."""
+    data = _inspect(runner)
+    if data is None:
+        run_args = [
+            "docker",
+            "run",
+            "-d",
+            "--name",
+            CONTAINER,
+            "--label",
+            MANAGED_LABEL,
+            "--restart",
+            "unless-stopped",
+            "-e",
+            "POSTGRES_USER=snaky",
+            "-e",
+            f"POSTGRES_PASSWORD={password}",
+            "-e",
+            "POSTGRES_DB=snaky",
+            "-p",
+            f"127.0.0.1:{port}:5432",
+            "-v",
+            f"{VOLUME}:/var/lib/postgresql/data",
+            IMAGE,
+        ]
+        _run(run_args, runner, action="컨테이너 생성")
+    else:
+        running = _validate_existing(data, port, password)
+        if not running:
+            _run(["docker", "start", CONTAINER], runner, action="컨테이너 시작")
+    _wait_ready(runner, timeout=timeout, sleep=sleep)
