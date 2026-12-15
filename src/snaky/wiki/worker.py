@@ -41,7 +41,9 @@ BATCH_MIN = 5
 BATCH_MAX = 100
 # 편집장이 한 번에 읽을 본문 길이
 BATCH_CHARS = 60_000
+# 실패가 이어지면 기다리는 시간을 두 배씩 늘린다. 다시 할 때마다 LLM 비용이 든다
 RETRY_DELAY = timedelta(minutes=1)
+RETRY_DELAY_MAX = timedelta(minutes=30)
 
 
 class RunOutcome(Protocol):
@@ -83,6 +85,18 @@ class _Pace:
                 minutes = round(self.seconds / self.handled * waiting / 60)
                 parts.append(f"약 {max(1, minutes):,}분")
         return " · ".join(parts)
+
+
+@dataclass
+class _Retry:
+    """묶음이 연달아 실패한 횟수로 다음 시도까지 기다릴 시간을 정한다."""
+
+    failures: int = 0
+
+    def next_delay(self) -> timedelta:
+        delay = min(RETRY_DELAY * 2 ** min(self.failures, 10), RETRY_DELAY_MAX)
+        self.failures += 1
+        return delay
 
 
 async def _waiting_jobs(conn: AsyncConnection) -> int:
@@ -132,7 +146,9 @@ async def consume_once(
     return True
 
 
-async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
+async def consume_batch(
+    engine: AsyncEngine, runner: BatchRunner, retry: _Retry | None = None
+) -> bool:
     """밀린 job을 묶어서 처리한다. 묶을 만큼 없으면 False를 반환한다."""
     async with engine.begin() as conn:
         batch = await claim_batch(
@@ -141,6 +157,7 @@ async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
     if not batch:
         return False
 
+    retry = retry or _Retry()
     stage = "준비 중"
 
     def report(text: str) -> None:
@@ -158,10 +175,16 @@ async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
         logger.warning("기록 %d건을 묶지 못해 하나씩 정리합니다: %s", len(batch), exc)
         result = BatchResult(failed={job.episode_id: str(exc) for job in batch})
     except Exception:
-        logger.exception("기록 %d건을 정리하지 못해 1분 뒤 다시 시도합니다", len(batch))
+        delay = retry.next_delay()
+        logger.exception(
+            "기록 %d건을 정리하지 못해 %d분 뒤 다시 시도합니다",
+            len(batch),
+            delay.total_seconds() // 60,
+        )
         async with engine.begin() as conn:
-            await release_jobs(conn, batch, RETRY_DELAY)
+            await release_jobs(conn, batch, delay)
         return True
+    retry.failures = 0
 
     async with engine.begin() as conn:
         for job in batch:
@@ -194,8 +217,9 @@ async def consume_loop(
     대기 job이 없으면 idle_seconds 동안 stop을 기다린다.
     """
     pace = _Pace()
+    retry = _Retry()
     while not stop.is_set():
-        if isinstance(runner, BatchPipeline) and await consume_batch(engine, runner):
+        if isinstance(runner, BatchPipeline) and await consume_batch(engine, runner, retry):
             continue
         if await consume_once(engine, runner, pace):
             continue

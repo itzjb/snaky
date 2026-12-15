@@ -16,7 +16,7 @@ from snaky.core.items import upsert_item
 from snaky.core.tables import DIM, episodes, jobs
 from snaky.core.types import Kind, SourceItem, SourceItemIn
 from snaky.wiki.episodes import claim_next_job, requeue_interrupted, touch_episode
-from snaky.wiki.worker import _Pace, consume_loop, consume_once, promote_loop, run_worker
+from snaky.wiki.worker import _Pace, _Retry, consume_loop, consume_once, promote_loop, run_worker
 
 BASE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
 
@@ -298,6 +298,12 @@ def test_pace_estimates_only_after_first_record() -> None:
     pace.handled, pace.seconds = 2, 100.0
     assert pace.text(60) == "정리 중 · 60건 남음 · 약 50분"
     assert pace.text(0) == "정리 중"
+
+
+def test_batch_retry_waits_longer_each_time() -> None:
+    retry = _Retry()
+    minutes = [retry.next_delay().total_seconds() / 60 for _ in range(7)]
+    assert minutes == [1, 2, 4, 8, 16, 30, 30]
 
 
 # --- run_worker ---
