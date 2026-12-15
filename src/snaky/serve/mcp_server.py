@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import difflib
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -173,17 +175,33 @@ def _build_http_app(settings: Settings, engine: AsyncEngine, llm: LLM) -> ASGIAp
     return BearerAuthMiddleware(server.streamable_http_app(), settings.mcp_token)
 
 
-async def serve_mcp(settings: Settings) -> None:
-    """MCP 서버를 Streamable HTTP 로 서빙한다."""
+async def serve_mcp(settings: Settings, stop: asyncio.Event | None = None) -> None:
+    """MCP 서버를 Streamable HTTP 로 서빙한다.
+
+    stop이 설정되면 uvicorn 서버의 should_exit를 올려 정상 종료한다.
+    """
     engine = make_engine(settings.database_url)
     llm = LLMClient(settings.llm, settings.embeddings)
+    watcher: asyncio.Task[None] | None = None
     try:
         app = _build_http_app(settings, engine, llm)
         config = uvicorn.Config(
             app, host=settings.mcp.host, port=settings.mcp.port, log_level="info"
         )
-        await uvicorn.Server(config).serve()
+        server = uvicorn.Server(config)
+        if stop is not None:
+
+            async def watch_stop() -> None:
+                await stop.wait()
+                server.should_exit = True
+
+            watcher = asyncio.create_task(watch_stop())
+        await server.serve()
     finally:
+        if watcher is not None:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         await llm.aclose()
         await engine.dispose()
 

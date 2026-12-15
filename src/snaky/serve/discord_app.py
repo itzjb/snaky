@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -221,8 +223,11 @@ class SnakyDiscord(discord.Client):
             await conn.commit()
 
 
-async def run_discord(settings: Settings) -> None:
-    """설정으로 Discord 봇 클라이언트를 만들어 실행한다."""
+async def run_discord(settings: Settings, stop: asyncio.Event | None = None) -> None:
+    """설정으로 Discord 봇 클라이언트를 만들어 실행한다.
+
+    stop이 설정되면 클라이언트를 닫아 종료한다.
+    """
     engine = make_engine(settings.database_url)
     llm = LLMClient(settings.llm, settings.embeddings)
     contexts: dict[int, AppContext] = {}
@@ -240,9 +245,21 @@ async def run_discord(settings: Settings) -> None:
             repo=repo,
         )
     client = SnakyDiscord(settings, contexts)
+    watcher: asyncio.Task[None] | None = None
+    if stop is not None:
+
+        async def watch_stop() -> None:
+            await stop.wait()
+            await client.close()
+
+        watcher = asyncio.create_task(watch_stop())
     try:
         await client.start(settings.discord_token)
     finally:
+        if watcher is not None:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await watcher
         if not client.is_closed():
             await client.close()
         await llm.aclose()
