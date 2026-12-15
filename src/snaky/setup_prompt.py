@@ -299,3 +299,26 @@ def warn(message: str) -> None:
     if _quiet:
         return
     typer.secho(f"  ! {message}", fg=typer.colors.YELLOW)
+
+
+class DownloadBar:
+    """한 줄에서 갱신되는 다운로드 진행률. 터미널이 아니면 아무것도 찍지 않는다."""
+
+    def __init__(self) -> None:
+        self._last = -1
+
+    def __call__(self, done: int, total: int) -> None:
+        percent = done * 100 // total if total else 0
+        if percent == self._last or not sys.stdout.isatty():
+            return
+        self._last = percent
+        filled = percent // 5
+        bar = "█" * filled + "░" * (20 - filled)
+        typer.echo(
+            f"\r\x1b[K  {bar} {percent:3d}%  {done / 1e6:,.0f} / {total / 1e6:,.0f}MB",
+            nl=False,
+        )
+
+    def close(self) -> None:
+        if self._last >= 0:
+            typer.echo("")

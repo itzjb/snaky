@@ -46,7 +46,18 @@ from snaky.setup_discovery import (
     discover_notion_targets,
     probe_embedding_dim,
 )
+from snaky.setup_ollama import (
+    DOWNLOAD_URL,
+    OLLAMA_V1_URL,
+    RECOMMENDED_MODELS,
+    installed_models,
+    ollama_installed,
+    pull_model,
+    same_model,
+    start_ollama,
+)
 from snaky.setup_prompt import (
+    DownloadBar,
     GoBack,
     Prompter,
     ReplayPrompter,
@@ -536,32 +547,109 @@ def _setup_llm(prompter: Prompter, draft: _Draft) -> None:
     draft.llm = _choose_endpoint(prompter, "LLM", draft.llm)
 
 
+def _ready_ollama(prompter: Prompter) -> list[str] | None:
+    """Ollama를 쓸 수 있게 하고 설치된 모델을 돌려준다. 그만두면 None."""
+    while (models := installed_models()) is None:
+        if ollama_installed():
+            warn("Ollama가 설치돼 있지만 실행 중이 아닙니다.")
+            action = "Ollama 시작"
+        else:
+            warn("Ollama가 설치돼 있지 않습니다.")
+            info(f"설치: {DOWNLOAD_URL}")
+            action = "설치하고 실행했으니 다시 찾기"
+        if prompter.select("Ollama 준비", [action, "다른 방법으로 임베딩 설정"]):
+            return None
+        if action == "Ollama 시작":
+            info("Ollama를 시작하는 중…")
+            if not start_ollama():
+                warn("Ollama가 응답하지 않습니다. 직접 실행한 뒤 다시 시도하세요.")
+    return models
+
+
+def _install_embedding(prompter: Prompter) -> EndpointConfig | None:
+    """이 컴퓨터의 Ollama에 임베딩 모델을 설치한다. 그만두면 None."""
+    installed = _ready_ollama(prompter)
+    if installed is None:
+        return None
+
+    def has(name: str) -> bool:
+        return any(same_model(name, other) for other in installed)
+
+    names = [name for name, _ in RECOMMENDED_MODELS]
+    labels = [
+        f"{name} ({'설치됨' if has(name) else note})" for name, note in RECOMMENDED_MODELS
+    ]
+    for name in installed:
+        if _is_embedding_model(name) and not any(same_model(name, n) for n in names):
+            names.append(name)
+            labels.append(f"{name} (설치됨)")
+    while True:
+        index = prompter.select("설치할 임베딩 모델", [*labels, "다른 Ollama 모델 이름 입력"])
+        name = (
+            names[index]
+            if index < len(names)
+            else _ask_text(prompter, "Ollama 모델 이름")
+        )
+        if not has(name):
+            info(f"{name} 내려받는 중… 중단해도 다음에 이어받습니다.")
+            bar = DownloadBar()
+            try:
+                pull_model(name, bar)
+            except DiscoveryError as exc:
+                bar.close()
+                warn(str(exc))
+                if prompter.select(
+                    "모델 설치 실패", ["다시 고르기", "다른 방법으로 임베딩 설정"]
+                ):
+                    return None
+                continue
+            bar.close()
+        success(f"{name} 준비 완료")
+        return EndpointConfig(base_url=OLLAMA_V1_URL, model=name)
+
+
+def _serves_embeddings(endpoint: EndpointConfig) -> bool:
+    try:
+        models = discover_models(endpoint.base_url, endpoint.api_key)
+    except DiscoveryError:
+        return False
+    return any(_is_embedding_model(name) for name in models)
+
+
 def _choose_embedding(
     prompter: Prompter, old: EmbeddingConfig | None, llm: EndpointConfig | None
 ) -> EndpointConfig:
-    """임베딩을 돌릴 곳을 고른다."""
-    places: list[str] = []
+    """임베딩을 돌릴 곳을 고른다. 설치를 그만두면 다시 고르게 한다."""
+    places = ["이 컴퓨터에 설치 (Ollama)"]
     if old is not None:
         places.insert(0, f"지금 쓰는 서버 ({old.base_url})")
     elif llm is not None:
         places.insert(0, f"LLM과 같은 서버 ({llm.base_url})")
     places.append("다른 서버 주소 입력")
-    place = places[prompter.select("임베딩을 돌릴 곳", places)]
-    if place.startswith("LLM") and llm is not None:
-        return _choose_endpoint(
-            prompter,
-            "임베딩",
-            None,
-            url=llm.base_url,
-            ask_url=False,
-            api_key=llm.api_key,
-            embedding=True,
-        )
-    return _choose_endpoint(prompter, "임베딩", old, embedding=True)
+    # 기존 설정이 없고 LLM 서버에 임베딩 모델도 없으면 설치를 먼저 권한다
+    default = int(old is None and llm is not None and not _serves_embeddings(llm))
+    while True:
+        place = places[prompter.select("임베딩을 돌릴 곳", places, default=default)]
+        if place.startswith("이 컴퓨터"):
+            installed = _install_embedding(prompter)
+            if installed is not None:
+                return installed
+            continue
+        if place.startswith("LLM") and llm is not None:
+            return _choose_endpoint(
+                prompter,
+                "임베딩",
+                None,
+                url=llm.base_url,
+                ask_url=False,
+                api_key=llm.api_key,
+                embedding=True,
+            )
+        return _choose_endpoint(prompter, "임베딩", old, embedding=True)
 
 
 def _setup_embeddings(prompter: Prompter, draft: _Draft) -> None:
-    heading("임베딩", "의미 검색에 쓸 모델입니다. LLM과 같은 서버를 써도 됩니다.")
+    heading("임베딩", "의미 검색에 쓸 모델입니다. 가벼워서 이 컴퓨터에서 돌리기 좋습니다.")
     old = draft.embeddings
     chosen = _choose_embedding(prompter, old, draft.llm)
     dim = probe_embedding_dim(chosen.base_url, chosen.model, chosen.api_key)
@@ -993,7 +1081,7 @@ def _run_steps(prompter: Prompter, draft: _Draft, steps: list[_Step]) -> bool:
         try:
             steps[index](recorder, draft)
         except (GoBack, KeyboardInterrupt):
-            # DB 준비 중에 누른 Ctrl+C도 직전 질문으로 돌린다
+            # 내려받기나 DB 준비 중에 누른 Ctrl+C도 직전 질문으로 돌린다
             answers = recorder.answers
             _restore(draft, snapshots[index])
             while not answers:

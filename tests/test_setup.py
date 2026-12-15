@@ -313,7 +313,7 @@ def test_embeddings_default_from_llm_but_local_override_is_saved(
         select={
             "설정 방식": 1,
             "LLM 모델": 0,
-            "임베딩을 돌릴 곳": 1,
+            "임베딩을 돌릴 곳": 2,
             "임베딩 모델": 1,
         },
     )
@@ -940,6 +940,86 @@ def test_declining_embedding_change_keeps_old_model(
     assert (embeddings.model, embeddings.dim) == ("old-embed", 8)
 
 
+def _fake_ollama(
+    monkeypatch: pytest.MonkeyPatch, installed: list[str] | None
+) -> dict[str, Any]:
+    state: dict[str, Any] = {"models": installed, "pulled": [], "started": 0}
+
+    def start() -> bool:
+        state["started"] += 1
+        state["models"] = []
+        return True
+
+    def pull(name: str, progress: Any) -> None:
+        progress(1, 2)
+        state["pulled"].append(name)
+
+    monkeypatch.setattr(setup_mod, "installed_models", lambda: state["models"])
+    monkeypatch.setattr(setup_mod, "ollama_installed", lambda: True)
+    monkeypatch.setattr(setup_mod, "start_ollama", start)
+    monkeypatch.setattr(setup_mod, "pull_model", pull)
+    return state
+
+
+def test_embedding_install_is_default_when_llm_server_has_none(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    calls = _install_fakes(monkeypatch, models=["qwen"], dim=1024)
+    ollama = _fake_ollama(monkeypatch, None)
+    prompter = FakePrompter(
+        text={"LLM base_url": "https://api.test/v1", "LLM API key": "sk-llm"}
+    )
+
+    run_setup(prompter)
+
+    embeddings = load_settings(tmp_path / "snaky.yaml").embeddings
+    assert embeddings.base_url == "http://localhost:11434/v1"
+    assert (embeddings.model, embeddings.dim) == ("bge-m3", 1024)
+    assert embeddings.api_key == "none"
+    assert ollama["started"] == 1
+    assert ollama["pulled"] == ["bge-m3"]
+    assert calls["probe_dim"] == [("http://localhost:11434/v1", "bge-m3", "none")]
+
+
+def test_installed_embedding_model_is_not_pulled_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch, models=["qwen"])
+    ollama = _fake_ollama(monkeypatch, ["bge-m3:latest", "nomic-embed-text:latest"])
+    prompter = FakePrompter(text={"LLM base_url": "https://api.test/v1"})
+
+    run_setup(prompter)
+
+    assert ollama["pulled"] == []
+    labels = next(c[1] for c in prompter.select_calls if c[0] == "설치할 임베딩 모델")
+    assert "bge-m3 (설치됨)" in labels
+    assert "nomic-embed-text:latest (설치됨)" in labels
+
+
+def test_failed_embedding_install_can_fall_back_to_llm_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch)
+    _fake_ollama(monkeypatch, [])
+
+    def broken(name: str, progress: Any) -> None:
+        raise DiscoveryError("디스크 공간 부족")
+
+    monkeypatch.setattr(setup_mod, "pull_model", broken)
+    prompter = FakePrompter(
+        text={"LLM base_url": "https://api.test/v1"},
+        select={"임베딩을 돌릴 곳": Script([1, 0]), "모델 설치 실패": 1},
+    )
+
+    run_setup(prompter)
+
+    embeddings = load_settings(tmp_path / "snaky.yaml").embeddings
+    assert (embeddings.base_url, embeddings.model) == ("https://api.test/v1", "bge-m3")
+
+
 def test_database_retry_masks_password(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1158,6 +1238,30 @@ def test_back_from_section_discards_changes_and_shows_menu(
     assert not (tmp_path / "snaky.yaml.bak").exists()
     menu = next(c[1] for c in prompter.select_calls if c[0] == "무엇을 바꿀까요?")
     assert "mcp: 0.0.0.0:8765" in menu
+
+
+def test_interrupt_during_work_returns_to_last_question(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _setup_env(tmp_path, monkeypatch)
+    _install_fakes(monkeypatch, models=["qwen"])
+    ollama = _fake_ollama(monkeypatch, [])
+
+    def interrupted(name: str, progress: Any) -> None:
+        ollama["pulled"].append(name)
+        if len(ollama["pulled"]) == 1:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(setup_mod, "pull_model", interrupted)
+    prompter = FakePrompter(
+        text={"LLM base_url": "https://api.test/v1"},
+        select={"설치할 임베딩 모델": Script([0, 1])},
+    )
+
+    run_setup(prompter)
+
+    assert ollama["pulled"] == ["bge-m3", "qwen3-embedding:0.6b"]
+    assert load_settings(tmp_path / "snaky.yaml").embeddings.model == "qwen3-embedding:0.6b"
 
 
 def test_interrupting_checks_keeps_saved_settings(
