@@ -15,7 +15,7 @@ from snaky.core.types import Kind, SourceItemIn
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.wiki.episodes import touch_episode
-from snaky.wiki.ingest import DecisionClaim, IngestPipeline
+from snaky.wiki.ingest import DecisionClaim, IngestPipeline, prompt_items
 from snaky.wiki.page import history_rows, parse_page
 from snaky.wiki.repo import WikiRepo
 
@@ -688,3 +688,25 @@ async def test_episode_accepts_decision_previous_as_list(db, tmp_path: Path) -> 
     assert [change.path for change in result.changes] == ["decisions/main-db"]
     repo = WikiRepo(tmp_path / "demo")
     assert repo.read("decisions/main-db") is not None
+
+
+async def test_database_row_without_body_shows_its_properties(db) -> None:
+    item, _ = await upsert_item(
+        db,
+        make_item(
+            source="notion",
+            kind=Kind.PAGE,
+            title="user_id",
+            content="",
+            metadata={
+                "properties": {
+                    "이름": "user_id",
+                    "타입": "BIGINT",
+                    "태그": ["PK", "필수"],
+                    "설명": None,
+                }
+            },
+        ),
+    )
+
+    assert prompt_items([item])[0]["content"] == "- 타입: BIGINT\n- 태그: PK, 필수"
