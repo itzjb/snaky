@@ -55,7 +55,7 @@ snaky
 | `snaky` | 설정 없으면 setup, 있으면 serve |
 | `snaky setup` | 설정 마법사 (재설정) |
 | `snaky serve` | worker + MCP + Discord 봇을 한 프로세스에서 포그라운드 실행 |
-| `snaky doctor` | 설정·DB·LLM·임베딩·MCP 연결 점검 |
+| `snaky doctor` | 설정·DB·LLM·임베딩·wiki_root 연결 점검 |
 | `snaky status` | 설정 경로, space, 소스, DB 연결, MCP 포트, 대기/실패 job, 최근 wiki 변경 요약 |
 | `snaky eval` | 평가 세트 실행 (개발용, 저장소의 `eval/` 데이터 필요) |
 | `snaky wiki rollback <space> <sha>` | 위키를 지정 커밋으로 되돌리기 |
@@ -64,7 +64,7 @@ snaky
 - `snaky --version`으로 버전을 확인한다.
 - `serve`는 `Ctrl+C`·SIGTERM에서 모든 서비스를 정상 종료한다.
 - Discord 설정이 없으면 Discord 봇만 건너뛰고 worker·MCP는 실행한다.
-- Discord 로그인에 실패해도 worker·MCP는 계속 실행하며, 상태는 `snaky status`에서 확인한다.
+- Discord 로그인에 실패해도 worker·MCP는 계속 실행하며, Discord 오류는 로그에 남는다.
 
 ## Claude Code MCP 등록
 
@@ -128,11 +128,11 @@ uv run pyright
 
 ## 문제 해결
 
-- 연결 문제: `snaky doctor`로 설정 경로·파일 권한·DB·LLM·임베딩·MCP 상태를 점검한다.
+- 연결 문제: `snaky doctor`로 DB·LLM·임베딩·wiki_root 상태를 점검한다.
 - 실행 상태·job 대기열·최근 위키 변경: `snaky status`.
 - "`snaky setup`을 실행하세요" 오류: 설정이 없거나 깨진 상태다. `snaky setup`을 실행한다.
 - 설정 파일을 못 읽음: `snaky.yaml` 문법과 `SNAKY_CONFIG`·`SNAKY_HOME` 경로를 확인한다. 예시는 `snaky.example.yaml`.
 - Docker 오류: `docker info`로 daemon을 확인하고 5433 포트 충돌 여부를 본다. 다른 포트는 `snaky setup`의 Docker 포트에서 바꾼다.
-- Discord 봇이 응답하지 않음: 토큰, Message Content Intent, 서버 초대·채널 권한을 확인하고 `snaky status`에서 Discord 상태를 본다.
+- Discord 봇이 응답하지 않음: 토큰, Message Content Intent, 서버 초대·채널 권한을 확인하고 `snaky serve` 로그에서 Discord 오류를 본다.
 - MCP 연결 실패: 8765 포트 사용 여부와 `Authorization: Bearer` 토큰 일치 여부를 확인한다.
 - 비밀 값은 `snaky.yaml`·로그·`doctor`·`status`에 표시되지 않는다. 키·토큰 문제는 `.env`를 직접 확인한다.
