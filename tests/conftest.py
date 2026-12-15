@@ -6,17 +6,14 @@ import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from pathlib import Path
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 
 from snaky.core.llm import FakeLLM
+from snaky.core.migrate import upgrade_database
 
-ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
 
 
@@ -45,10 +42,7 @@ def migrated_schema() -> Iterator[str]:
             await engine.dispose()
 
     asyncio.run(run(f'CREATE SCHEMA "{schema}"'))
-    config = Config(str(ROOT / "alembic.ini"))
-    config.set_main_option("sqlalchemy.url", url)
-    config.attributes["schema"] = schema
-    command.upgrade(config, "head")
+    upgrade_database(url, schema=schema)
     try:
         yield schema
     finally:
