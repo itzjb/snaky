@@ -5,8 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from sqlalchemy import func, select
@@ -16,22 +17,31 @@ from snaky.collectors.github.loop import github_loop
 from snaky.collectors.notion.loop import notion_loop
 from snaky.config import Settings
 from snaky.core.db import make_engine
-from snaky.core.llm import LLMClient
+from snaky.core.llm import LLMClient, LLMOutputError
 from snaky.core.tables import jobs
 from snaky.progress import ticking
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
+from snaky.wiki.batch import BatchPipeline, BatchResult
 from snaky.wiki.episodes import (
+    claim_batch,
     claim_next_job,
     finish_job,
     promote_due,
+    release_jobs,
     requeue_interrupted,
 )
-from snaky.wiki.ingest import IngestPipeline
 
 logger = logging.getLogger(__name__)
 
 STATUS = "위키"
+
+# 이만큼 밀리면 하나씩 하지 않고 묶어서 정리한다
+BATCH_MIN = 5
+BATCH_MAX = 100
+# 편집장이 한 번에 읽을 본문 길이
+BATCH_CHARS = 60_000
+RETRY_DELAY = timedelta(minutes=1)
 
 
 class RunOutcome(Protocol):
@@ -48,6 +58,14 @@ class EpisodeRunner(Protocol):
     """worker가 소비하는 ingest 파이프라인의 최소 인터페이스."""
 
     async def run_episode(self, episode_id: int) -> RunOutcome: ...
+
+
+class BatchRunner(EpisodeRunner, Protocol):
+    """밀린 기록을 묶어서도 처리할 수 있는 파이프라인."""
+
+    async def run_batch(
+        self, space: str, episode_ids: list[int], report: Callable[[str], None]
+    ) -> BatchResult: ...
 
 
 @dataclass
@@ -114,18 +132,70 @@ async def consume_once(
     return True
 
 
+async def consume_batch(engine: AsyncEngine, runner: BatchRunner) -> bool:
+    """밀린 job을 묶어서 처리한다. 묶을 만큼 없으면 False를 반환한다."""
+    async with engine.begin() as conn:
+        batch = await claim_batch(
+            conn, minimum=BATCH_MIN, max_jobs=BATCH_MAX, max_chars=BATCH_CHARS
+        )
+    if not batch:
+        return False
+
+    stage = "준비 중"
+
+    def report(text: str) -> None:
+        nonlocal stage
+        stage = text
+
+    started = time.monotonic()
+    try:
+        async with ticking(STATUS, lambda elapsed: f"{stage}, {elapsed}초"):
+            result = await runner.run_batch(
+                batch[0].space, [job.episode_id for job in batch], report
+            )
+    except LLMOutputError as exc:
+        # 편집장이 계획을 내지 못했다. 같은 묶음을 또 시키지 말고 하나씩 처리하게 한다
+        logger.warning("기록 %d건을 묶지 못해 하나씩 정리합니다: %s", len(batch), exc)
+        result = BatchResult(failed={job.episode_id: str(exc) for job in batch})
+    except Exception:
+        logger.exception("기록 %d건을 정리하지 못해 1분 뒤 다시 시도합니다", len(batch))
+        async with engine.begin() as conn:
+            await release_jobs(conn, batch, RETRY_DELAY)
+        return True
+
+    async with engine.begin() as conn:
+        for job in batch:
+            error = result.failed.get(job.episode_id)
+            await finish_job(conn, job.id, ok=error is None, error=error)
+    logger.info(
+        "기록 %d건을 페이지 %d개로 정리했습니다 (%.0f초)",
+        len(batch) - len(result.failed),
+        len(result.pages),
+        time.monotonic() - started,
+    )
+    if result.failed:
+        logger.warning("기록 %d건은 하나씩 다시 정리합니다", len(result.failed))
+    if result.omitted:
+        logger.info("위키에 쓰지 않은 원본 %d건", len(result.omitted))
+        for item_id, reason in sorted(result.omitted.items()):
+            logger.debug("쓰지 않은 원본 s%d: %s", item_id, reason)
+    return True
+
+
 async def consume_loop(
     engine: AsyncEngine,
-    runner: EpisodeRunner,
+    runner: EpisodeRunner | BatchRunner,
     stop: asyncio.Event,
     idle_seconds: float = 5.0,
 ) -> None:
-    """stop이 설정될 때까지 job을 하나씩 소비한다.
+    """stop이 설정될 때까지 job을 소비한다. 많이 밀렸으면 묶어서, 아니면 하나씩.
 
     대기 job이 없으면 idle_seconds 동안 stop을 기다린다.
     """
     pace = _Pace()
     while not stop.is_set():
+        if isinstance(runner, BatchPipeline) and await consume_batch(engine, runner):
+            continue
         if await consume_once(engine, runner, pace):
             continue
         if pace.handled:
@@ -173,7 +243,7 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     llm = LLMClient(settings.llm, settings.embeddings)
     try:
         await resume_interrupted(engine)
-        pipeline = IngestPipeline(
+        pipeline = BatchPipeline(
             engine,
             llm,
             Searcher(engine, llm),

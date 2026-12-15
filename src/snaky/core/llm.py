@@ -4,15 +4,18 @@ import hashlib
 import json
 import random
 from collections.abc import Callable
-from typing import Protocol, TypeVar
+from typing import Literal, Protocol, TypeVar
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
 from snaky.config import EmbeddingConfig, EndpointConfig
 
 T = TypeVar("T", bound=BaseModel)
+
+# 답을 쓰기 전에 생각하는 양. 주면 응답을 스트리밍으로 받는다.
+Effort = Literal["none", "low"]
 
 EMBED_BATCH_SIZE = 64
 RETRY_MESSAGE = (
@@ -26,7 +29,9 @@ class LLMOutputError(Exception):
 
 
 class LLM(Protocol):
-    async def chat_json(self, system: str, user: str, schema: type[T]) -> T: ...
+    async def chat_json(
+        self, system: str, user: str, schema: type[T], effort: Effort | None = None
+    ) -> T: ...
 
     async def embed(self, texts: list[str]) -> list[list[float]]: ...
 
@@ -50,6 +55,7 @@ class LLMClient(LLM):
     def __init__(self, llm: EndpointConfig, emb: EmbeddingConfig) -> None:
         self._llm = llm
         self._emb = emb
+        self._effort_supported = True
         self._chat_client = AsyncOpenAI(
             base_url=llm.base_url, api_key=llm.api_key, max_retries=0
         )
@@ -57,17 +63,42 @@ class LLMClient(LLM):
             base_url=emb.base_url, api_key=emb.api_key, max_retries=0
         )
 
-    async def chat_json(self, system: str, user: str, schema: type[T]) -> T:
+    async def _complete(
+        self, messages: list[ChatCompletionMessageParam], effort: Effort | None
+    ) -> str:
+        if effort is None:
+            response = await self._chat_client.chat.completions.create(
+                model=self._llm.model, messages=messages
+            )
+            return response.choices[0].message.content or ""
+
+        # 몇 분 걸리는 응답을 통째로 기다리면 중간 서버가 연결을 끊으므로 조각으로 받는다
+        options = {"reasoning_effort": effort} if self._effort_supported else {}
+        try:
+            stream = await self._chat_client.chat.completions.create(
+                model=self._llm.model, messages=messages, stream=True, extra_body=options
+            )
+        except BadRequestError:
+            if not options:
+                raise
+            # 생각하는 양을 조절하지 못하는 서버다. 이후에는 묻지 않고 기본값을 쓴다
+            self._effort_supported = False
+            return await self._complete(messages, effort)
+        parts = [
+            chunk.choices[0].delta.content or "" async for chunk in stream if chunk.choices
+        ]
+        return "".join(parts)
+
+    async def chat_json(
+        self, system: str, user: str, schema: type[T], effort: Effort | None = None
+    ) -> T:
         messages: list[ChatCompletionMessageParam] = [
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
         last_error: Exception | None = None
         for _ in range(2):
-            response = await self._chat_client.chat.completions.create(
-                model=self._llm.model, messages=messages
-            )
-            content = response.choices[0].message.content or ""
+            content = await self._complete(messages, effort)
             try:
                 return schema.model_validate_json(_extract_json(content))
             except (ValueError, ValidationError) as exc:
@@ -122,7 +153,9 @@ class FakeLLM(LLM):
         self._index = 0
         self.calls: list[tuple[str, str]] = []
 
-    async def chat_json(self, system: str, user: str, schema: type[T]) -> T:
+    async def chat_json(
+        self, system: str, user: str, schema: type[T], effort: Effort | None = None
+    ) -> T:
         self.calls.append((system, user))
         if callable(self._replies):
             raw = self._replies(system, user)

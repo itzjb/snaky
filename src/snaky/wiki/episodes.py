@@ -9,11 +9,11 @@ import re
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel
-from sqlalchemy import Integer, cast, func, insert, select, text, update
+from sqlalchemy import Integer, cast, func, insert, or_, select, text, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from snaky.core.tables import episodes, jobs
+from snaky.core.tables import episodes, items, jobs
 from snaky.core.types import Lane, SourceItem
 
 DISCORD_QUIET = timedelta(minutes=10)
@@ -326,6 +326,97 @@ async def claim_next_job(conn: AsyncConnection) -> Job | None:
         kind=row["kind"],
         lane=row["lane"],
         episode_id=episode_id,
+    )
+
+
+async def claim_batch(
+    conn: AsyncConnection, *, minimum: int, max_jobs: int, max_chars: int
+) -> list[Job]:
+    """밀린 job을 묶음으로 잡아 running으로 바꾼다. 묶을 만큼 없으면 빈 목록.
+
+    실시간 job이 몇 건뿐이면 곧바로 하나씩 처리하도록 묶지 않는다. 한 번 실패한
+    job과 아직 열린 PR도 하나씩 처리하는 쪽에 맡긴다. 커밋하지 않는다.
+    """
+    due = (jobs.c.status == "queued", jobs.c.due_at <= func.now())
+    live = int(
+        await conn.scalar(
+            select(func.count()).select_from(jobs).where(*due, jobs.c.lane == "live")
+        )
+        or 0
+    )
+    if 0 < live < minimum:
+        return []
+    due = (*due, jobs.c.lane == ("live" if live else "backfill"))
+    oldest = (
+        select(jobs.c.space)
+        .where(*due, jobs.c.attempts == 0)
+        .order_by(jobs.c.id)
+        .limit(1)
+        .scalar_subquery()
+    )
+    size = (
+        select(func.coalesce(func.sum(func.length(items.c.content)), 0))
+        .where(items.c.id == func.any(episodes.c.item_ids))
+        .scalar_subquery()
+    )
+    payload_episode_id = cast(jobs.c.payload["episode_id"].astext, Integer)
+    rows = (
+        (
+            await conn.execute(
+                select(
+                    jobs.c.id,
+                    jobs.c.space,
+                    jobs.c.kind,
+                    jobs.c.lane,
+                    episodes.c.id.label("episode_id"),
+                    size.label("size"),
+                )
+                .select_from(jobs.join(episodes, episodes.c.id == payload_episode_id))
+                .where(
+                    *due,
+                    jobs.c.attempts == 0,
+                    jobs.c.space == oldest,
+                    or_(~episodes.c.key.startswith("github:pr:"), episodes.c.final.is_(True)),
+                )
+                .order_by(episodes.c.episode_at, jobs.c.id)
+                .limit(max_jobs)
+                .with_for_update(of=jobs, skip_locked=True)
+            )
+        )
+        .mappings()
+        .all()
+    )
+    batch: list[Job] = []
+    total = 0
+    for row in rows:
+        total += int(row["size"])
+        if batch and total > max_chars:
+            break
+        batch.append(Job.model_validate({key: row[key] for key in Job.model_fields}))
+    if len(batch) < minimum:
+        return []
+    await conn.execute(
+        update(jobs).where(jobs.c.id.in_([job.id for job in batch])).values(status="running")
+    )
+    await conn.execute(
+        update(episodes)
+        .where(episodes.c.id.in_([job.episode_id for job in batch]))
+        .values(status="running")
+    )
+    return batch
+
+
+async def release_jobs(conn: AsyncConnection, batch: list[Job], delay: timedelta) -> None:
+    """처리하지 못한 묶음을 실패로 세지 않고 잠시 뒤로 미룬다. 커밋하지 않는다."""
+    await conn.execute(
+        update(jobs)
+        .where(jobs.c.id.in_([job.id for job in batch]))
+        .values(status="queued", due_at=func.now() + delay)
+    )
+    await conn.execute(
+        update(episodes)
+        .where(episodes.c.id.in_([job.episode_id for job in batch]))
+        .values(status="ready")
     )
 
 

@@ -155,6 +155,53 @@ async def test_fake_llm_uses_callable_reply():
     assert await fake.chat_json("system", "user", Answer) == Answer(a=2)
 
 
+def stream_response(*parts: str) -> httpx.Response:
+    chunks = [
+        {
+            "id": "c",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "m",
+            "choices": [{"index": 0, "delta": {"content": part}, "finish_reason": None}],
+        }
+        for part in parts
+    ]
+    body = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+
+class _Note(BaseModel):
+    content: str
+
+
+def _client() -> LLMClient:
+    return LLMClient(
+        EndpointConfig(base_url="https://effort.test/v1", model="m"),
+        EmbeddingConfig(base_url="https://effort.test/v1", model="e", dim=2),
+    )
+
+
+@respx.mock
+async def test_effort_streams_and_falls_back_when_unsupported() -> None:
+    route = respx.post("https://effort.test/v1/chat/completions").mock(
+        side_effect=[
+            httpx.Response(400, json={"error": {"message": "unknown: reasoning_effort"}}),
+            stream_response('{"content": ', '"a"}'),
+            stream_response('{"content": "b"}'),
+        ]
+    )
+    client = _client()
+
+    first = await client.chat_json("s", "u", _Note, effort="none")
+    second = await client.chat_json("s", "u", _Note, effort="none")
+    await client.aclose()
+
+    assert (first.content, second.content) == ("a", "b")
+    sent = [json.loads(call.request.content) for call in route.calls]
+    assert [body.get("reasoning_effort") for body in sent] == ["none", None, None]
+    assert all(body["stream"] for body in sent)
+
+
 @pytest.mark.parametrize(
     "text",
     [

@@ -1,0 +1,40 @@
+편집장이 맡긴 위키 페이지 `{{ path }}` 하나를 쓴다. 다른 페이지는 다른 작업자가 동시에 쓰고 있다.
+결과는 JSON 객체 하나로만 낸다. 코드펜스나 설명을 붙이지 않는다.
+필드는 content(frontmatter 를 포함한 페이지 전체), summary(index.md 에 쓸 한 줄 요약), omitted(쓰지 않은 원본과 이유)다.
+
+## 편집장의 지시
+{{ brief }}
+
+## 기존 페이지
+{{ existing_page }}
+
+## 맡은 원본
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% endfor %}
+
+## 링크할 수 있는 페이지
+{% for other in links %}
+- {{ other }}
+{% endfor %}
+
+## 작성 조건
+- 오늘 날짜: {{ today }}
+- type 은 폴더와 맞춘다: decisions→decision, topics→topic, people→person, meetings→meeting.
+- type=decision 이면 `## 현재 결정`, `## 이유`, `## 이력` 섹션을 이 순서대로 반드시 넣는다.
+- 각주는 `[^s<id>]` 참조만 쓰고 정의 줄은 쓰지 않는다. 표에서는 행마다 각주를 붙인다.
+- 같은 종류의 짧은 항목이 여럿이면 문장으로 풀지 말고 표 하나로 정리한다.
+- 기존 페이지의 내용과 각주는 틀린 것이 아니면 지우지 않는다. 이력 표의 기존 줄은 고치지 않는다.
+- 맡은 원본은 모두 본문에서 각주로 쓰거나, 쓸 내용이 없으면 omitted 에 이유와 함께 넣는다.
+{% if errors %}
+
+## 이전 초안의 오류
+{% for error in errors %}
+- {{ error }}
+{% endfor %}
+{% endif %}
+
+## 응답 형식
+{"content": "---\ntitle: ...\n---\n\n# ...", "summary": "한 줄 요약", "omitted": [{"source_id": 3, "reason": "본문이 비어 있음"}]}

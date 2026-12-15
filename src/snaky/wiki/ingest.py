@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Literal
@@ -38,7 +40,7 @@ _SUMMARY_RE = re.compile(r"^- \[\[(.+?)\]\] — (.*)$")
 _ENV: Environment | None = None
 
 
-def _environment() -> Environment:
+def prompt_environment() -> Environment:
     global _ENV
     if _ENV is None:
         _ENV = Environment(
@@ -180,11 +182,17 @@ class IngestPipeline:
         episode = await self._load_episode(episode_id)
         space = str(episode["space"])
 
+        async with self.space_lock(space):
+            return await self._run(episode)
+
+    @asynccontextmanager
+    async def space_lock(self, space: str) -> AsyncIterator[None]:
+        """위키 저장소를 한 번에 한 작업만 고치게 한다."""
         async with self._engine.connect() as lock_conn:
             await lock_conn.execute(text(_LOCK_SQL), {"space": space})
             await lock_conn.commit()
             try:
-                return await self._run(episode)
+                yield
             finally:
                 await lock_conn.execute(text(_UNLOCK_SQL), {"space": space})
                 await lock_conn.commit()
@@ -264,7 +272,7 @@ class IngestPipeline:
                 related.append({"path": hit.ref, "text": page_text})
 
         user = (
-            _environment()
+            prompt_environment()
             .get_template("extract.j2")
             .render(
                 space=space,
@@ -307,7 +315,7 @@ class IngestPipeline:
             errors: list[str] = []
             for _attempt in range(2):
                 user = (
-                    _environment()
+                    prompt_environment()
                     .get_template("rewrite.j2")
                     .render(
                         path=target.path,
@@ -413,7 +421,7 @@ class IngestPipeline:
         return IngestResult(ok=True, commit=sha, changes=changes, errors=[])
 
     @staticmethod
-    def _write_index(repo: WikiRepo, drafts: dict[str, PageDraft]) -> None:
+    def _write_index(repo: WikiRepo, drafts: Mapping[str, PageDraft]) -> None:
         summaries = _read_summaries(repo.read("index") or "")
         metas: dict[str, PageMeta] = {}
         for path in repo.list_pages():
