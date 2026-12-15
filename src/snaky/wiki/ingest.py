@@ -29,7 +29,7 @@ from snaky.wiki.page import PageMeta, footnote_refs, parse_page, render_page
 from snaky.wiki.repo import WikiRepo
 from snaky.wiki.validate import validate_page
 
-ITEM_CONTENT_LIMIT = 4000
+ITEM_CONTENT_LIMIT = 20_000
 QUERY_LIMIT = 2000
 RELATED_PAGE_LIMIT = 8
 _RESERVED_PAGES = {"SCHEMA", "index", "log"}
