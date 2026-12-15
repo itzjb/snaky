@@ -21,7 +21,12 @@ from snaky.core.tables import jobs
 from snaky.progress import ticking
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
-from snaky.wiki.episodes import claim_next_job, finish_job, promote_due
+from snaky.wiki.episodes import (
+    claim_next_job,
+    finish_job,
+    promote_due,
+    requeue_interrupted,
+)
 from snaky.wiki.ingest import IngestPipeline
 
 logger = logging.getLogger(__name__)
@@ -150,6 +155,14 @@ async def promote_loop(
             pass
 
 
+async def resume_interrupted(engine: AsyncEngine) -> None:
+    """지난 실행이 처리하다 만 기록을 대기열로 되돌린다."""
+    async with engine.begin() as conn:
+        count = await requeue_interrupted(conn)
+    if count:
+        logger.info("지난번에 끊긴 기록 %d건을 다시 정리합니다", count)
+
+
 async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     """GitHub·Notion 수집·에피소드 승격·ingest 소비 루프를 함께 돌린다.
 
@@ -159,6 +172,7 @@ async def run_worker(settings: Settings, stop: asyncio.Event) -> None:
     engine = make_engine(settings.database_url)
     llm = LLMClient(settings.llm, settings.embeddings)
     try:
+        await resume_interrupted(engine)
         pipeline = IngestPipeline(
             engine,
             llm,

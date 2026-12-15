@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta
 
 from pydantic import BaseModel
-from sqlalchemy import Integer, cast, func, insert, select, update
+from sqlalchemy import Integer, cast, func, insert, select, text, update
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -327,6 +327,41 @@ async def claim_next_job(conn: AsyncConnection) -> Job | None:
         lane=row["lane"],
         episode_id=episode_id,
     )
+
+
+async def requeue_interrupted(conn: AsyncConnection) -> int:
+    """처리하다 꺼져서 running으로 남은 job을 다시 대기로 돌린다. 커밋하지 않는다.
+
+    처리 중인 워커는 space 잠금을 쥐고 있다. 잠금을 얻지 못한 space는 다른
+    프로세스가 실제로 처리하고 있는 것이므로 건드리지 않는다.
+    """
+    spaces = (
+        (await conn.execute(select(jobs.c.space).where(jobs.c.status == "running").distinct()))
+        .scalars()
+        .all()
+    )
+    count = 0
+    for space in spaces:
+        locked = await conn.execute(
+            text("SELECT pg_try_advisory_xact_lock(hashtext('snaky-ingest:' || :space))"),
+            {"space": space},
+        )
+        if not locked.scalar_one():
+            continue
+        result = await conn.execute(
+            update(jobs)
+            .where(jobs.c.space == space, jobs.c.status == "running")
+            .values(status="queued")
+            .returning(jobs.c.payload)
+        )
+        episode_ids = [int(payload["episode_id"]) for payload in result.scalars()]
+        await conn.execute(
+            update(episodes)
+            .where(episodes.c.id.in_(episode_ids), episodes.c.status == "running")
+            .values(status="ready")
+        )
+        count += len(episode_ids)
+    return count
 
 
 async def finish_job(

@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -15,7 +15,7 @@ from snaky.config import EmbeddingConfig, EndpointConfig, McpConfig, Settings
 from snaky.core.items import upsert_item
 from snaky.core.tables import DIM, episodes, jobs
 from snaky.core.types import Kind, SourceItem, SourceItemIn
-from snaky.wiki.episodes import touch_episode
+from snaky.wiki.episodes import claim_next_job, requeue_interrupted, touch_episode
 from snaky.wiki.worker import _Pace, consume_loop, consume_once, promote_loop, run_worker
 
 BASE = datetime(2026, 12, 14, 12, 0, tzinfo=UTC)
@@ -256,6 +256,42 @@ async def test_promote_loop_marks_quiet_discord_episode_ready(db: AsyncConnectio
     assert await latest_job_id(db) > 0
 
 
+# --- 끊긴 작업 되돌리기 ---
+
+
+async def test_interrupted_job_is_requeued_and_finishes(db: AsyncConnection) -> None:
+    episode_id, job_id = await ready_episode(db)
+    await claim_next_job(db)
+    await db.commit()
+    assert (await job_row(db, job_id))["status"] == "running"
+
+    assert await requeue_interrupted(db) == 1
+    await db.commit()
+
+    assert (await job_row(db, job_id))["status"] == "queued"
+    assert (await episode_row(db, episode_id))["status"] == "ready"
+    assert await consume_once(db.engine, FakeRunner()) is True
+    assert (await episode_row(db, episode_id))["status"] == "done"
+
+
+async def test_job_held_by_live_worker_is_left_alone(db: AsyncConnection) -> None:
+    _, job_id = await ready_episode(db)
+    job = await claim_next_job(db)
+    assert job is not None
+    await db.commit()
+
+    key = {"space": job.space}
+    async with db.engine.connect() as other:
+        await other.execute(
+            text("SELECT pg_advisory_lock(hashtext('snaky-ingest:' || :space))"), key
+        )
+        assert await requeue_interrupted(db) == 0
+        await other.execute(
+            text("SELECT pg_advisory_unlock(hashtext('snaky-ingest:' || :space))"), key
+        )
+    assert (await job_row(db, job_id))["status"] == "running"
+
+
 def test_pace_estimates_only_after_first_record() -> None:
     pace = _Pace()
     assert pace.text(60, 12) == "정리 중 12초, 60건 남음"
@@ -285,6 +321,12 @@ async def test_run_worker_starts_all_loops_and_stops(
     monkeypatch.setattr("snaky.wiki.worker.promote_loop", fake("promote"))
     monkeypatch.setattr("snaky.wiki.worker.consume_loop", fake("consume"))
 
+    async def fake_resume(_engine: object) -> None:
+        assert started == [], "수집·정리보다 먼저 되돌려야 한다"
+        started.append("resume")
+
+    monkeypatch.setattr("snaky.wiki.worker.resume_interrupted", fake_resume)
+
     settings = Settings(
         llm=EndpointConfig(base_url="http://127.0.0.1:9/v1", model="fake"),
         embeddings=EmbeddingConfig(
@@ -299,9 +341,9 @@ async def test_run_worker_starts_all_loops_and_stops(
     task = asyncio.create_task(run_worker(settings, stop))
     try:
         deadline = asyncio.get_running_loop().time() + 2
-        while len(started) < 4 and asyncio.get_running_loop().time() < deadline:
+        while len(started) < 5 and asyncio.get_running_loop().time() < deadline:
             await asyncio.sleep(0.01)
-        assert set(started) == {"github", "notion", "promote", "consume"}
+        assert set(started) == {"resume", "github", "notion", "promote", "consume"}
     finally:
         stop.set()
         await asyncio.wait_for(task, timeout=2)
