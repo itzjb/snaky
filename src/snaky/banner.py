@@ -42,6 +42,7 @@ TAGLINE = "Discord · GitHub · Notion에 흩어진 팀 기록을 하나로"
 COMMANDS = (
     ("snaky setup", "설정 마법사"),
     ("snaky serve", "worker · MCP · Discord 봇 실행"),
+    ("snaky chat", "모은 기록에 질문하기"),
     ("snaky doctor", "DB · LLM · 임베딩 연결 점검"),
     ("snaky status", "수집 상태와 최근 위키 변경"),
 )

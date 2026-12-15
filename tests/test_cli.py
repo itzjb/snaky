@@ -220,9 +220,10 @@ def test_bare_snaky_with_config_and_no_tty_runs_serve(
     [
         ("1\n", ["serve"]),
         ("\n", ["serve"]),
-        ("2\ny\n", ["setup", "serve"]),
-        ("2\nn\n", ["setup"]),
-        ("3\n", []),
+        ("2\n4\n", ["chat"]),
+        ("3\ny\n", ["setup", "serve"]),
+        ("3\nn\n", ["setup"]),
+        ("4\n", []),
         ("", []),
     ],
 )
@@ -241,6 +242,7 @@ def test_bare_snaky_with_config_asks_serve_or_setup(
 
     monkeypatch.setattr(cli, "run_setup", fake_run_setup)
     monkeypatch.setattr(cli, "_start_server", lambda: seen.append("serve"))
+    monkeypatch.setattr(cli, "_start_chat", lambda: seen.append("chat"))
 
     result = runner.invoke(app, [], input=answers)
 
@@ -263,7 +265,7 @@ def test_back_from_settings_returns_to_start_menu(
     started: list[bool] = []
     monkeypatch.setattr(cli, "_start_server", lambda: started.append(True))
 
-    result = runner.invoke(app, [], input="2\n1\n")
+    result = runner.invoke(app, [], input="3\n1\n")
 
     assert result.exit_code == 0, result.output
     assert result.output.count("무엇을 할까요?") == 2
@@ -468,3 +470,10 @@ def test_help_lists_product_commands() -> None:
     assert result.exit_code == 0
     for name in ("setup", "serve", "doctor", "eval", "wiki"):
         assert name in result.output
+
+
+def test_chat_needs_terminal() -> None:
+    result = runner.invoke(app, ["chat"])
+
+    assert result.exit_code == 1
+    assert "터미널" in result.output

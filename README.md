@@ -48,7 +48,7 @@ snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
 - 이전 `snaky.yaml`은 `snaky.yaml.bak`으로 하나 남긴다.
 - 끝까지 진행해야 저장한다. 중간에 나가면 기존 설정 파일은 바뀌지 않는다.
 - 비TTY 환경에서 설정 없이 `snaky`를 실행하면 setup을 시작하지 않고 `snaky setup` 안내 후 종료한다.
-- 설정이 있으면 `snaky`는 서버 시작, 설정 변경 중 무엇을 할지 묻는다. 비TTY 환경(systemd, Docker 등)에서는 묻지 않고 바로 서버를 시작한다.
+- 설정이 있으면 `snaky`는 서버 시작, 채팅, 설정 변경 중 무엇을 할지 묻는다. 비TTY 환경(systemd, Docker 등)에서는 묻지 않고 바로 서버를 시작한다.
 
 ## 설정 위치
 
@@ -67,9 +67,10 @@ snaky setup discord   # llm, embeddings, database, github, discord, notion, mcp
 
 | 명령 | 역할 |
 |---|---|
-| `snaky` | 설정 없으면 setup, 있으면 서버 시작·설정 변경 중 선택 |
+| `snaky` | 설정 없으면 setup, 있으면 서버 시작·채팅·설정 변경 중 선택 |
 | `snaky setup [항목]` | 설정 마법사. 항목을 주면 그 부분만 재설정 |
 | `snaky serve` | worker + MCP + Discord 봇을 한 프로세스에서 포그라운드 실행 |
+| `snaky chat` | 모은 기록에 묻고 근거와 함께 답받기. 이어지는 질문 가능, `/bye`로 종료 |
 | `snaky doctor` | 설정·DB·LLM·임베딩·wiki_root 연결 점검 |
 | `snaky status` | 설정 경로, space, 소스, DB 연결, MCP 포트, 대기/실패 job, 최근 wiki 변경 요약 |
 | `snaky eval` | 평가 세트 실행 (개발용, 저장소의 `eval/` 데이터 필요) |

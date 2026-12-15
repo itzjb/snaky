@@ -26,6 +26,7 @@ from snaky.eval.runner import (
 )
 from snaky.eval.scoring import Report, score
 from snaky.log import configure_logging
+from snaky.serve.chat import run_chat
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
 from snaky.serve.supervisor import ensure_mcp_port_available, serve_all
@@ -183,15 +184,18 @@ def _root(
         if configured:
             try:
                 choice = default_prompter(back=False).select(
-                    "무엇을 할까요?", ["서버 시작", "설정 바꾸기", "종료"]
+                    "무엇을 할까요?", ["서버 시작", "채팅", "설정 바꾸기", "종료"]
                 )
             except (GoBack, KeyboardInterrupt, ClickAbort, typer.Abort):
                 return
-            if choice == 2:
+            if choice == 3:
                 return
             if choice == 0:
                 _start_server()
                 return
+            if choice == 1:
+                _start_chat()
+                continue
         try:
             result = _run_setup()
         except GoBack:
@@ -231,16 +235,44 @@ def serve() -> None:
     _start_server()
 
 
+@app.command()
+def chat() -> None:
+    """모아 둔 기록에 묻고 근거와 함께 답을 받는다."""
+    if not _stdin_is_tty():
+        typer.echo("채팅은 터미널에서만 쓸 수 있습니다.", err=True)
+        raise typer.Exit(1)
+    open_screen(_version())
+    _start_chat()
+
+
+def _prepare_database(settings: Settings) -> None:
+    if settings.database.mode == "docker":
+        ensure_postgres(
+            settings.database.port,
+            password_from_url(settings.database_url),
+        )
+    upgrade_database(settings.database_url)
+
+
+def _start_chat() -> None:
+    settings = _load_settings_or_exit()
+    configure_logging()
+    try:
+        _prepare_database(settings)
+        asyncio.run(run_chat(settings))
+    except (KeyboardInterrupt, ClickAbort):
+        return
+    except Exception as exc:
+        typer.echo(f"채팅을 시작하지 못했다: {exc}", err=True)
+        typer.echo("힌트: `snaky doctor`로 상태를 확인하세요.", err=True)
+        raise typer.Exit(1) from exc
+
+
 def _start_server() -> None:
     settings = _load_settings_or_exit()
     configure_logging()
     try:
-        if settings.database.mode == "docker":
-            ensure_postgres(
-                settings.database.port,
-                password_from_url(settings.database_url),
-            )
-        upgrade_database(settings.database_url)
+        _prepare_database(settings)
         ensure_mcp_port_available(settings.mcp.host, settings.mcp.port)
         _print_banner(settings)
         asyncio.run(serve_all(settings))
