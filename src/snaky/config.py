@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import os
+from datetime import time
 from pathlib import Path
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
+from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, Field
+from pydantic import AfterValidator, BaseModel, Field
 from pydantic_settings import (
     BaseSettings,
     PydanticBaseSettingsSource,
@@ -28,9 +30,26 @@ class GitHubSpace(BaseModel):
     poll_seconds: int = 300
 
 
+def _clock(value: str) -> str:
+    return f"{time.fromisoformat(value):%H:%M}"
+
+
+def _zone(value: str) -> str:
+    try:
+        ZoneInfo(value)
+    except (KeyError, ValueError, OSError) as exc:
+        raise ValueError(f"알 수 없는 시간대: {value}") from exc
+    return value
+
+
 class DiscordSpace(BaseModel):
     guild_id: int
     channels: list[str]
+    # 쌓인 대화를 주제별로 정리하는 시각. YAML에서는 따옴표로 감싼다
+    digest_times: Annotated[
+        list[Annotated[str, AfterValidator(_clock)]], Field(min_length=1)
+    ] = ["03:00", "15:00"]
+    timezone: Annotated[str, AfterValidator(_zone)] = "Asia/Seoul"
 
 
 class NotionSpace(BaseModel):

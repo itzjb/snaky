@@ -22,6 +22,8 @@ class Kind(StrEnum):
     MESSAGE = "message"
     PAGE = "page"
     MEETING = "meeting"
+    # Discord 대화를 주제별로 정리한 글
+    DIGEST = "digest"
 
 
 class SourceItemIn(BaseModel):

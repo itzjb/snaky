@@ -902,7 +902,13 @@ def _setup_discord(prompter: Prompter, draft: _Draft) -> None:
             lambda name: name.removeprefix("#") or None,
             "general, backend",
         )
-    draft.current.discord = DiscordSpace(guild_id=guild_id, channels=current)
+    picked_source = {"guild_id": guild_id, "channels": current}
+    # 직접 고친 정리 시각은 채널을 다시 골라도 남긴다
+    draft.current.discord = (
+        old.model_copy(update=picked_source)
+        if old is not None
+        else DiscordSpace(guild_id=guild_id, channels=current)
+    )
     success(f"Discord 채널 {len(current)}개")
 
 

@@ -19,10 +19,8 @@ from snaky.collectors.discord.convert import (
     message_to_item,
     store_message,
 )
-from snaky.core.llm import FakeLLM
-from snaky.core.tables import DIM, chunks, cursors, episodes, items
-from snaky.core.types import Kind, SourceItem
-from snaky.search.indexer import Indexer
+from snaky.core.tables import chunks, cursors, episodes, items
+from snaky.core.types import Kind
 
 SPACE = "demo"
 BASE_TIME = datetime(2026, 12, 14, 9, 0, tzinfo=UTC)
@@ -46,25 +44,6 @@ class FakeMessage:
     attachments: list[tuple[str, str]] = field(default_factory=list)
     jump_url: str = "https://discord.com/channels/10/200/1"
     mentions_bot: bool = False
-
-
-def make_indexer(db: Any) -> Indexer:
-    llm = FakeLLM(replies=lambda system, user: "{}", dim=DIM)
-    return Indexer(db.engine, llm)
-
-
-class RecordingIndexer(Indexer):
-    """색인 호출을 기록하는 테스트용 Indexer."""
-
-    def __init__(self, db: Any) -> None:
-        super().__init__(
-            db.engine, FakeLLM(replies=lambda system, user: "{}", dim=DIM)
-        )
-        self.indexed: list[int] = []
-
-    async def index_item(self, item: SourceItem) -> None:
-        self.indexed.append(item.id)
-        await super().index_item(item)
 
 
 async def aiter_messages(messages: list[FakeMessage]) -> AsyncIterator[FakeMessage]:
@@ -200,7 +179,6 @@ def test_from_discord_maps_regular_channel_and_thread() -> None:
 
 
 async def test_backfill_resumes_after_cursor(db: Any) -> None:
-    indexer = make_indexer(db)
     first = [
         FakeMessage(
             id=103,
@@ -222,7 +200,7 @@ async def test_backfill_resumes_after_cursor(db: Any) -> None:
         ),
     ]
 
-    saved = await backfill_channel(db, indexer, SPACE, aiter_messages(first), 200)
+    saved = await backfill_channel(db, SPACE, aiter_messages(first), 200)
 
     assert saved == 3
     cursor = (
@@ -258,7 +236,7 @@ async def test_backfill_resumes_after_cursor(db: Any) -> None:
         ),
         *first,
     ]
-    saved_again = await backfill_channel(db, indexer, SPACE, aiter_messages(second), 200)
+    saved_again = await backfill_channel(db, SPACE, aiter_messages(second), 200)
 
     assert saved_again == 1
     cursor = (
@@ -283,23 +261,16 @@ async def test_backfill_resumes_after_cursor(db: Any) -> None:
     ]
     assert all(row["version"] == 1 for row in rows)
 
-    episode_rows = (await db.execute(select(episodes))).mappings().all()
-    assert len(episode_rows) == 1
-    assert episode_rows[0]["key"] == "discord:200"
-    assert episode_rows[0]["lane"] == "backfill"
-    assert len(episode_rows[0]["item_ids"]) == 4
-
 
 async def test_edit_creates_new_version(db: Any) -> None:
-    indexer = make_indexer(db)
     edited_at = BASE_TIME + timedelta(minutes=5)
     original = FakeMessage(id=301, content="처음")
-    await store_message(db, indexer, SPACE, original, "live")
-    await store_message(db, indexer, SPACE, original, "live")
+    await store_message(db, SPACE, original)
+    await store_message(db, SPACE, original)
 
     edited = FakeMessage(id=301, content="고침", edited_at=edited_at)
-    await store_message(db, indexer, SPACE, edited, "live")
-    await store_message(db, indexer, SPACE, edited, "live")
+    await store_message(db, SPACE, edited)
+    await store_message(db, SPACE, edited)
 
     versions = (
         await db.execute(
@@ -311,21 +282,13 @@ async def test_edit_creates_new_version(db: Any) -> None:
     assert versions[0]["updated_at"] == BASE_TIME
     assert versions[1]["updated_at"] == edited_at
 
-    episode_rows = (await db.execute(select(episodes))).mappings().all()
-    assert len(episode_rows) == 1
-    assert episode_rows[0]["key"] == "discord:200"
-    assert episode_rows[0]["lane"] == "live"
-    assert episode_rows[0]["status"] == "open"
-    assert episode_rows[0]["item_ids"] == [versions[0]["id"], versions[1]["id"]]
 
-
-async def test_attachment_message_resave_keeps_single_version_and_chunk(db: Any) -> None:
-    indexer = RecordingIndexer(db)
+async def test_message_is_stored_once_without_indexing(db: Any) -> None:
     attachment = ("notes.txt", "https://cdn.example/notes.txt?ex=1&is=2")
     msg = FakeMessage(id=401, content="첨부 메시지", attachments=[attachment])
 
-    await store_message(db, indexer, SPACE, msg, "live")
-    await store_message(db, indexer, SPACE, msg, "live")
+    await store_message(db, SPACE, msg)
+    await store_message(db, SPACE, msg)
 
     rows = (
         await db.execute(select(items).where(items.c.external_id == "200/401"))
@@ -333,18 +296,6 @@ async def test_attachment_message_resave_keeps_single_version_and_chunk(db: Any)
     assert len(rows) == 1
     assert rows[0]["version"] == 1
     assert rows[0]["metadata"]["attachments"] == [["notes.txt", attachment[1]]]
-    item_id = rows[0]["id"]
-
-    chunk_count = (
-        await db.execute(
-            select(func.count())
-            .select_from(chunks)
-            .where(
-                chunks.c.space == SPACE,
-                chunks.c.owner_type == "item",
-                chunks.c.owner_ref == f"s{item_id}",
-            )
-        )
-    ).scalar_one()
-    assert chunk_count == 1
-    assert indexer.indexed == [item_id]
+    # 한 건씩 색인하거나 위키에 넣으면 대화의 흐름이 사라진다
+    assert (await db.scalar(select(func.count()).select_from(chunks))) == 0
+    assert (await db.scalar(select(func.count()).select_from(episodes))) == 0

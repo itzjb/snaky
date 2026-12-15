@@ -51,6 +51,8 @@ items = Table(
     Column("ingest_excluded", Boolean, nullable=False, server_default=text("false")),
     Column("version", Integer, nullable=False),
     Column("deleted", Boolean, nullable=False, server_default=text("false")),
+    # Discord 메시지가 정리본에 들어갔는지. 다른 원본에서는 쓰지 않는다
+    Column("digested", Boolean, nullable=False, server_default=text("false")),
     Column("fetched_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     UniqueConstraint("space", "source", "external_id", "version", name="uq_items_version"),
 )

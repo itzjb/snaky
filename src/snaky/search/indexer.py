@@ -6,14 +6,14 @@ from collections.abc import Callable, Mapping
 from typing import Protocol
 
 from openai import APIStatusError
-from sqlalchemy import delete, insert, select, text, update
+from sqlalchemy import delete, insert, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from snaky.core.items import get_items
 from snaky.core.llm import EMBED_ERRORS, LLM, LLMOutputError
 from snaky.core.tables import chunks, items
-from snaky.core.types import SourceItem
-from snaky.search.chunking import chunk_text
+from snaky.core.types import Kind, SourceItem
+from snaky.search.chunking import CHUNK_CHARS, chunk_text
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +50,10 @@ async def stored_dim(conn: AsyncConnection) -> int:
 
 
 def _item_texts(item: SourceItem) -> list[str]:
+    if item.kind == Kind.DIGEST and item.title:
+        # 나뉜 조각만 봐도 무슨 얘기인지 알 수 있게 조각마다 제목을 붙인다
+        room = CHUNK_CHARS - len(item.title) - 2
+        return [f"{item.title}\n\n{part}" for part in chunk_text(item.content, max(room, 400))]
     return chunk_text(f"{item.title}\n\n{item.content}" if item.title else item.content)
 
 
@@ -234,9 +238,10 @@ class Indexer:
                     )
                 )
             versions = await conn.execute(
-                select(items.c.space, items.c.source, items.c.external_id, items.c.id).order_by(
-                    items.c.version
-                )
+                select(items.c.space, items.c.source, items.c.external_id, items.c.id)
+                # Discord 메시지는 흐름이 없어 정리본만 색인한다
+                .where(or_(items.c.source != "discord", items.c.kind != Kind.MESSAGE.value))
+                .order_by(items.c.version)
             )
             # 같은 항목은 뒤에 오는 새 버전이 덮어쓴다
             ids = sorted({tuple(key): item_id for *key, item_id in versions}.values())

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+CHUNK_CHARS = 1200
 
-def chunk_text(text: str, max_chars: int = 1200, overlap: int = 200) -> list[str]:
+
+def chunk_text(text: str, max_chars: int = CHUNK_CHARS, overlap: int = 200) -> list[str]:
     """본문을 `max_chars` 이하 청크로 나눈다.
 
     문단 경계(`\\n\\n`)를 우선하고, 문단 하나가 한도를 넘으면 글자 단위로 자른다.

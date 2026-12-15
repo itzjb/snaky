@@ -14,7 +14,7 @@ from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from snaky.core.tables import episodes, items, jobs
-from snaky.core.types import Lane, SourceItem
+from snaky.core.types import Kind, Lane, SourceItem
 
 DISCORD_QUIET = timedelta(minutes=10)
 DISCORD_MAX = timedelta(minutes=20)
@@ -85,6 +85,9 @@ def episode_key_for(item: SourceItem) -> str:
     """원본 항목이 속한 에피소드 키를 만든다."""
     if item.source == "github":
         return _github_key(item)
+
+    if item.kind == Kind.DIGEST:
+        return f"discord:{item.external_id}"
 
     if item.source == "discord":
         thread_id = item.metadata.get("thread_id")

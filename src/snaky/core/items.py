@@ -102,6 +102,8 @@ async def neighbors(
     각 원본 항목의 최신 버전만 후보로 삼는다.
     """
     scope = [items.c.space == item.space, items.c.source == item.source]
+    if item.source == "discord":
+        scope.append(items.c.kind == item.kind.value)
     if item.parent_external_id is not None:
         scope.append(items.c.parent_external_id == item.parent_external_id)
     else:

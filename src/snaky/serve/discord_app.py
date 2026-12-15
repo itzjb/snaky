@@ -26,6 +26,7 @@ from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.serve.answer import AnswerResult, answer_question, format_reply
+from snaky.wiki.digest import DigestSchedule, digest_loop
 from snaky.wiki.repo import WikiRepo
 
 _MENTION_RE = re.compile(r"<@!?\d+>")
@@ -67,7 +68,7 @@ async def handle_mention(
     """멘션 질문을 저장하고 답변을 만들어 reply로 한 번 보낸다."""
     if _is_allowed(app_ctx, m):
         async with app_ctx.engine.connect() as conn:
-            await store_message(conn, app_ctx.indexer, app_ctx.space, m, "live")
+            await store_message(conn, app_ctx.space, m)
 
     question = _strip_mentions(m.content)
     result = await answer_question(
@@ -93,6 +94,8 @@ class SnakyDiscord(discord.Client):
         super().__init__(intents=intents)
         self.settings = settings
         self.contexts = contexts
+        # 꺼져 있던 동안의 메시지를 다 받았는지. 그 전에 정리하면 대화가 잘린다
+        self.collected = asyncio.Event()
 
     @staticmethod
     async def _history(
@@ -104,8 +107,14 @@ class SnakyDiscord(discord.Client):
     async def on_ready(self) -> None:
         if self.user is None:
             return
-        status.rest("Discord", "연결됨")
-        bot_user_id = self.user.id
+        if not self.collected.is_set():
+            status.rest("Discord", "연결됨")
+        try:
+            await self._backfill(self.user.id)
+        finally:
+            self.collected.set()
+
+    async def _backfill(self, bot_user_id: int) -> None:
         for context in self.contexts.values():
             space_config = context.settings.spaces.get(context.space)
             if space_config is None or space_config.discord is None:
@@ -121,7 +130,6 @@ class SnakyDiscord(discord.Client):
                 async with context.engine.connect() as conn:
                     await backfill_channel(
                         conn,
-                        context.indexer,
                         context.space,
                         self._history(channel, bot_user_id),
                         channel.id,
@@ -131,7 +139,6 @@ class SnakyDiscord(discord.Client):
                             continue
                         await backfill_channel(
                             conn,
-                            context.indexer,
                             context.space,
                             self._history(thread, bot_user_id),
                             thread.id,
@@ -151,9 +158,7 @@ class SnakyDiscord(discord.Client):
         if not like.mentions_bot:
             if _is_allowed(context, like):
                 async with context.engine.connect() as conn:
-                    await store_message(
-                        conn, context.indexer, context.space, like, "live"
-                    )
+                    await store_message(conn, context.space, like)
             return
 
         await message.add_reaction("👀")
@@ -164,11 +169,7 @@ class SnakyDiscord(discord.Client):
             sent = await thread.send(text)
             async with context.engine.connect() as conn:
                 await store_message(
-                    conn,
-                    context.indexer,
-                    context.space,
-                    from_discord(sent, bot_user_id),
-                    "live",
+                    conn, context.space, from_discord(sent, bot_user_id)
                 )
 
         await handle_mention(context, like, reply)
@@ -194,7 +195,7 @@ class SnakyDiscord(discord.Client):
         if not _is_allowed(context, like):
             return
         async with context.engine.connect() as conn:
-            await store_message(conn, context.indexer, context.space, like, "live")
+            await store_message(conn, context.space, like)
 
     async def on_raw_message_delete(
         self, payload: discord.RawMessageDeleteEvent
@@ -250,6 +251,16 @@ async def run_discord(settings: Settings, stop: asyncio.Event | None = None) -> 
     discord.VoiceClient.warn_nacl = False
     discord.VoiceClient.warn_dave = False
     client = SnakyDiscord(settings, contexts)
+    digests = asyncio.create_task(
+        digest_loop(
+            [
+                DigestSchedule(context.engine, context.llm, context.indexer, context.space, source)
+                for context in contexts.values()
+                if (source := settings.spaces[context.space].discord) is not None
+            ],
+            client.collected,
+        )
+    )
     watcher: asyncio.Task[None] | None = None
     if stop is not None:
 
@@ -261,6 +272,9 @@ async def run_discord(settings: Settings, stop: asyncio.Event | None = None) -> 
     try:
         await client.start(settings.discord_token)
     finally:
+        digests.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await digests
         if watcher is not None:
             watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):

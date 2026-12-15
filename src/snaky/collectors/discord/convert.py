@@ -1,8 +1,8 @@
 """Discord 메시지 변환과 저장·과거 채우기.
 
 실시간 이벤트와 재시작 후 과거 채우기가 같은 저장 함수를 쓰므로 같은 메시지는
-새 버전을 만들지 않는다. 저장은 원본·에피소드·커서를 먼저 커밋한 뒤, 바뀐
-항목만 색인한다.
+새 버전을 만들지 않는다. 메시지는 보관만 하고 색인하지 않는다. 검색과 위키에는
+`wiki.digest`가 대화를 모아 쓴 정리본이 들어간다.
 """
 
 from __future__ import annotations
@@ -19,9 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from snaky.core.items import upsert_item
 from snaky.core.tables import cursors
-from snaky.core.types import Kind, Lane, SourceItemIn
-from snaky.search.indexer import Indexer
-from snaky.wiki.episodes import touch_episode
+from snaky.core.types import Kind, SourceItemIn
 
 SOURCE = "discord"
 
@@ -151,30 +149,11 @@ def _storable(item: SourceItemIn) -> SourceItemIn:
     return item.model_copy(update={"metadata": metadata})
 
 
-async def _store(
-    conn: AsyncConnection,
-    indexer: Indexer,
-    space: str,
-    m: MessageLike,
-    lane: Lane,
-) -> bool:
-    item, changed = await upsert_item(conn, _storable(message_to_item(space, m)))
-    if changed:
-        await touch_episode(conn, item, lane, m.created_at, ready_now=False)
+async def store_message(conn: AsyncConnection, space: str, m: MessageLike) -> bool:
+    """메시지를 저장하고, 새로 생기거나 바뀌었으면 True를 준다."""
+    _item, changed = await upsert_item(conn, _storable(message_to_item(space, m)))
     await conn.commit()
-    if changed:
-        await indexer.index_item(item)
     return changed
-
-
-async def store_message(
-    conn: AsyncConnection,
-    indexer: Indexer,
-    space: str,
-    m: MessageLike,
-    lane: Lane,
-) -> None:
-    await _store(conn, indexer, space, m, lane)
 
 
 async def _read_cursor(conn: AsyncConnection, space: str, scope: str) -> str | None:
@@ -209,7 +188,6 @@ async def _write_cursor(
 
 async def backfill_channel(
     conn: AsyncConnection,
-    indexer: Indexer,
     space: str,
     history: AsyncIterator[MessageLike],
     channel_id: int,
@@ -233,7 +211,7 @@ async def backfill_channel(
     saved = 0
     max_id = cursor_id
     for message in fresh:
-        if await _store(conn, indexer, space, message, "backfill"):
+        if await store_message(conn, space, message):
             saved += 1
         message_id = int(message.id)
         if max_id is None or message_id > max_id:
