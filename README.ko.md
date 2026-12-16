@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/MCP-server-96E16E?style=for-the-badge" alt="MCP 서버">
   <img src="https://img.shields.io/badge/Postgres-pgvector-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="Postgres와 pgvector">
   <img src="https://img.shields.io/badge/Discord-bot-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord 봇">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-2E8C4E?style=for-the-badge" alt="English"></a>
 </p>
 
@@ -105,3 +106,7 @@ uv run pyright
 ```
 
 DB 테스트에는 pgvector를 설치한 Postgres가 필요합니다. 주소는 `SNAKY_TEST_DATABASE_URL`에 넣으세요.
+
+## 라이선스
+
+[MIT](LICENSE)

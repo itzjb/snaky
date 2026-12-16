@@ -9,6 +9,7 @@
   <img src="https://img.shields.io/badge/MCP-server-96E16E?style=for-the-badge" alt="MCP server">
   <img src="https://img.shields.io/badge/Postgres-pgvector-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="Postgres with pgvector">
   <img src="https://img.shields.io/badge/Discord-bot-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord bot">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
   <a href="README.ko.md"><img src="https://img.shields.io/badge/Lang-한국어-2E8C4E?style=for-the-badge" alt="한국어"></a>
 </p>
 
@@ -105,3 +106,7 @@ uv run pyright
 ```
 
 Database tests need Postgres with pgvector. Set `SNAKY_TEST_DATABASE_URL` to point to it.
+
+## License
+
+[MIT](LICENSE)
