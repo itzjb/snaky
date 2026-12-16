@@ -38,7 +38,9 @@ uv tool install .
 snaky
 ```
 
-The first run opens a setup wizard. Pick your models, connect your sources, and start the server. The interface is in Korean.
+The first run opens a setup wizard. Pick your language and models, connect your sources, and start the server.
+
+snaky speaks English and Korean. You choose the screen language and the wiki language separately, and you can change both later with `snaky setup language`.
 
 ---
 
@@ -57,7 +59,7 @@ snaky doctor         # Check the database and model connections
 
 ## Connect Your Team
 
-Open **팀원** (Team) in the menu and choose an address. With ngrok, teammates can connect from anywhere. You can also use your own domain or stay on the same Wi-Fi.
+Open **Team** in the menu and choose an address. With ngrok, teammates can connect from anywhere. You can also use your own domain or stay on the same Wi-Fi.
 
 With ngrok or your own domain, each teammate does this once:
 
