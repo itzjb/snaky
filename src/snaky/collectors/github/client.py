@@ -8,6 +8,8 @@ from typing import Any, Self
 
 import httpx
 
+from snaky.i18n import tr
+
 API_URL = "https://api.github.com"
 PER_PAGE = 100
 MAX_FILE_SIZE = 1_000_000
@@ -166,7 +168,12 @@ class GitHubClient:
     ) -> AsyncIterator[dict[str, Any]]:
         owner, _, name = repo.partition("/")
         if not owner or not name:
-            raise ValueError(f"저장소 표기는 owner/name 이어야 한다: {repo}")
+            raise ValueError(
+                tr(
+                    f"저장소 표기는 owner/name 이어야 한다: {repo}",
+                    f"Write the repository as owner/name: {repo}",
+                )
+            )
 
         cursor: str | None = None
         while True:
@@ -180,7 +187,12 @@ class GitHubClient:
             response.raise_for_status()
             payload = response.json()
             if payload.get("errors"):
-                raise RuntimeError(f"GraphQL 오류: {payload['errors']}")
+                raise RuntimeError(
+                    tr(
+                        f"GraphQL 오류: {payload['errors']}",
+                        f"GraphQL error: {payload['errors']}",
+                    )
+                )
 
             repository = (payload.get("data") or {}).get("repository")
             if repository is None:

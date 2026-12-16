@@ -1,0 +1,40 @@
+Write one wiki page, `{{ path }}`, assigned to you by the editor. Other writers are working on other pages at the same time.
+Reply with one JSON object only. Do not add a code fence or an explanation. Write in English, even when the sources are in another language.
+The fields are content (the full page including frontmatter), summary (one line for index.md), and omitted (sources you did not use, with reasons).
+
+## Editor's brief
+{{ brief }}
+
+## Existing page
+{{ existing_page }}
+
+## Your sources
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% endfor %}
+
+## Pages you can link to
+{% for other in links %}
+- {{ other }}
+{% endfor %}
+
+## Rules
+- Today: {{ today }}
+- type matches the folder: decisions→decision, topics→topic, people→person, meetings→meeting.
+- If type=decision, always include the sections `## Current decision`, `## Why`, and `## History`, in this order.
+- For footnotes, write only `[^s<id>]` references, not definition lines. In a table, add a footnote to each row.
+- When there are several short items of the same kind, put them in one table instead of sentences.
+- Do not delete content or footnotes from the existing page unless they are wrong. Do not change existing rows in the history table.
+- Cite every assigned source in the body with a footnote. If a source has nothing to add, put it in omitted with a reason.
+{% if errors %}
+
+## Errors in the previous draft
+{% for error in errors %}
+- {{ error }}
+{% endfor %}
+{% endif %}
+
+## Reply format
+{"content": "---\ntitle: ...\n---\n\n# ...", "summary": "one-line summary", "omitted": [{"source_id": 3, "reason": "empty body"}]}

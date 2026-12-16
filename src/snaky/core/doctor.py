@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 
 from snaky.config import Settings
 from snaky.core.llm import LLMClient
+from snaky.i18n import tr, tw
 
 REQUIRED_EXTENSIONS = ("vector", "pg_trgm")
 
@@ -43,9 +44,19 @@ async def _check_db(settings: Settings) -> Check:
             return Check(
                 name="DB",
                 ok=False,
-                detail=f"확장 누락: {', '.join(missing)}",
+                detail=tr(
+                    f"확장 누락: {', '.join(missing)}",
+                    f"missing extensions: {', '.join(missing)}",
+                ),
             )
-        return Check(name="DB", ok=True, detail="연결과 확장 확인")
+        return Check(
+            name="DB",
+            ok=True,
+            detail=tr(
+                "연결과 확장 확인",
+                "connected, extensions found",
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 — 점검은 실패를 모아 보고하는 것이 목적이다
         return Check(name="DB", ok=False, detail=str(exc))
     finally:
@@ -55,11 +66,21 @@ async def _check_db(settings: Settings) -> Check:
 async def _check_chat(client: LLMClient) -> Check:
     try:
         ping = await client.chat_json(
-            "연결 점검이다. JSON만 출력한다.",
-            '{"ok": true} 형식의 JSON으로 답하라.',
+            tw(
+                "연결 점검이다. JSON만 출력한다.",
+                "This is a connection check. Reply with JSON only.",
+            ),
+            tw('{"ok": true} 형식의 JSON으로 답하라.', 'Reply with JSON like {"ok": true}.'),
             _Ping,
         )
-        return Check(name="chat", ok=True, detail=f"응답 확인 (ok={ping.ok})")
+        return Check(
+            name="chat",
+            ok=True,
+            detail=tr(
+                f"응답 확인 (ok={ping.ok})",
+                f"got a reply (ok={ping.ok})",
+            ),
+        )
     except Exception as exc:  # noqa: BLE001 — 점검은 실패를 모아 보고하는 것이 목적이다
         return Check(name="chat", ok=False, detail=str(exc))
 
@@ -71,12 +92,18 @@ async def _check_embeddings(settings: Settings, client: LLMClient) -> Check:
             return Check(
                 name="embeddings",
                 ok=False,
-                detail=f"차원 불일치: 설정 {settings.embeddings.dim}",
+                detail=tr(
+                    f"차원 불일치: 설정 {settings.embeddings.dim}",
+                    f"dimension mismatch: settings say {settings.embeddings.dim}",
+                ),
             )
         return Check(
             name="embeddings",
             ok=True,
-            detail=f"차원 {settings.embeddings.dim} 확인",
+            detail=tr(
+                f"차원 {settings.embeddings.dim} 확인",
+                f"dimension {settings.embeddings.dim} confirmed",
+            ),
         )
     except Exception as exc:  # noqa: BLE001 — 점검은 실패를 모아 보고하는 것이 목적이다
         return Check(name="embeddings", ok=False, detail=str(exc))

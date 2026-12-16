@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime
 
 from snaky.core.types import Kind, SourceItemIn
+from snaky.i18n import tr
 
 SOURCE = "github"
 LINKED_ISSUE_RE = re.compile(
@@ -20,7 +21,7 @@ def _parse_time(value: str | None, fallback: datetime | None = None) -> datetime
         return datetime.fromisoformat(value)
     if fallback is not None:
         return fallback
-    raise ValueError("시각 값이 없다")
+    raise ValueError(tr("시각 값이 없다", "missing time value"))
 
 
 def _login(payload: dict, key: str) -> str | None:

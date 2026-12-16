@@ -55,7 +55,10 @@ def _make_settings(
 def _any_settings() -> SimpleNamespace:
     """명령이 설정을 그대로 넘기는지만 볼 때 쓰는 대역."""
     return SimpleNamespace(
-        embeddings=SimpleNamespace(dim=8), mcp=McpConfig(space="demo")
+        embeddings=SimpleNamespace(dim=8),
+        mcp=McpConfig(space="demo"),
+        language="ko",
+        wiki_language="ko",
     )
 
 

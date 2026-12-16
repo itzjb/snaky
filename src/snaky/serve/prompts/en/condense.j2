@@ -1,0 +1,17 @@
+Rewrite the last question of a conversation as one search question that makes sense to someone who has not seen the conversation.
+Do not answer the question. Keep the language of the last question.
+Replace words that point back, such as "that", "then", or "why?", with the name of what they refer to.
+Do not add facts that are not in the conversation.
+If the question is new and unrelated to the conversation, leave it as it is.
+Reply with one JSON object in the form {"question": str}.
+Do not add a code fence or an explanation.
+
+<!-- user -->
+## Conversation so far
+{% for turn in turns %}
+Question: {{ turn.question }}
+Answer: {{ turn.answer }}
+{% endfor %}
+
+## Last question
+{{ question }}

@@ -6,6 +6,7 @@ import re
 
 import yaml
 
+from snaky.i18n import tw
 from snaky.wiki.page import (
     Page,
     footnote_refs,
@@ -20,8 +21,8 @@ _FOLDER_TYPES = {
     "people": "person",
     "meetings": "meeting",
 }
-_CURRENT_DECISION_RE = re.compile(r"^##\s+현재 결정\s*$", re.MULTILINE)
-_HISTORY_RE = re.compile(r"^##\s+이력\s*$", re.MULTILINE)
+_CURRENT_DECISION_RE = re.compile(r"^##\s+(?:현재 결정|Current decision)\s*$", re.MULTILINE)
+_HISTORY_RE = re.compile(r"^##\s+(?:이력|History)\s*$", re.MULTILINE)
 
 
 def _normalize_path(path: str) -> str:
@@ -46,11 +47,21 @@ def _expected_type(path: str) -> str | None:
 def _decision_errors(page: Page) -> list[str]:
     errors: list[str] = []
     if page.meta.status is None:
-        errors.append("decision 페이지에 status가 없다")
+        errors.append(tw("decision 페이지에 status가 없다", "the decision page has no status"))
     if not _CURRENT_DECISION_RE.search(page.body):
-        errors.append("decision 페이지에 '## 현재 결정' 섹션이 없다")
+        errors.append(
+            tw(
+                "decision 페이지에 '## 현재 결정' 섹션이 없다",
+                "the decision page has no '## Current decision' section",
+            )
+        )
     if not _HISTORY_RE.search(page.body):
-        errors.append("decision 페이지에 '## 이력' 섹션이 없다")
+        errors.append(
+            tw(
+                "decision 페이지에 '## 이력' 섹션이 없다",
+                "the decision page has no '## History' section",
+            )
+        )
     return errors
 
 
@@ -65,27 +76,42 @@ def validate_page(
     try:
         page = parse_page(path, page_text)
     except (ValueError, TypeError, yaml.YAMLError) as exc:
-        return [f"frontmatter 검사 실패: {exc}"]
+        return [tw(f"frontmatter 검사 실패: {exc}", f"frontmatter check failed: {exc}")]
 
     errors: list[str] = []
 
     expected_type = _expected_type(path)
     if expected_type is not None and page.meta.type != expected_type:
-        errors.append(f"type이 폴더와 맞지 않는다: {page.meta.type} (기대: {expected_type})")
+        errors.append(
+            tw(
+                f"type이 폴더와 맞지 않는다: {page.meta.type} (기대: {expected_type})",
+                f"type does not match the folder: {page.meta.type} (expected: {expected_type})",
+            )
+        )
 
     if page.meta.type == "decision":
         errors.extend(_decision_errors(page))
 
     for item_id in sorted(footnote_refs(page.body) - known_ids):
-        errors.append(f"원본에 없는 각주 참조다: s{item_id}")
+        errors.append(
+            tw(
+                f"원본에 없는 각주 참조다: s{item_id}",
+                f"footnote points to a missing source: s{item_id}",
+            )
+        )
 
     for link in sorted(wiki_links(page.body) - existing_paths):
-        errors.append(f"없는 위키 링크다: [[{link}]]")
+        errors.append(
+            tw(
+                f"없는 위키 링크다: [[{link}]]",
+                f"link to a missing wiki page: [[{link}]]",
+            )
+        )
 
     if old_text is not None:
         new_rows = set(history_rows(page.body))
         for row in dict.fromkeys(history_rows(old_text)):
             if row not in new_rows:
-                errors.append(f"이력 줄이 사라졌다: {row}")
+                errors.append(tw(f"이력 줄이 사라졌다: {row}", f"a history row disappeared: {row}"))
 
     return errors

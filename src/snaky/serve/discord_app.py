@@ -22,6 +22,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.items import mark_deleted
 from snaky.core.llm import LLM, LLMClient
+from snaky.i18n import tr, tw
 from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
@@ -108,7 +109,7 @@ class SnakyDiscord(discord.Client):
         if self.user is None:
             return
         if not self.collected.is_set():
-            status.rest("Discord", "연결됨")
+            status.rest("Discord", tr("연결됨", "connected"))
         try:
             await self._backfill(self.user.id)
         finally:
@@ -163,7 +164,13 @@ class SnakyDiscord(discord.Client):
 
         await message.add_reaction("👀")
         question = _strip_mentions(like.content)
-        thread = await message.create_thread(name=question[:100] or "snaky 답변")
+        thread = await message.create_thread(
+            name=question[:100]
+            or tw(
+                "snaky 답변",
+                "snaky answer",
+            )
+        )
 
         async def reply(text: str) -> None:
             sent = await thread.send(text)

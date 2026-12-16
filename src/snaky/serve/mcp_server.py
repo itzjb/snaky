@@ -28,17 +28,28 @@ from snaky.core.llm import LLM, LLMClient
 from snaky.core.properties import property_texts
 from snaky.core.tables import wiki_changes
 from snaky.core.types import Kind, SourceItem
+from snaky.i18n import tw
 from snaky.search.searcher import Scope, Searcher
 from snaky.serve.auth import ASGIApp, BearerAuthMiddleware
 from snaky.serve.share import ANY_HOST, LOCAL_HOSTS, uses_code
 from snaky.serve.signin import PAGE_PATH, TeamSignIn
 from snaky.wiki.repo import WikiRepo
 
-INSTRUCTIONS = """권장 사용 순서
+
+def _instructions() -> str:
+    return tw(
+        """권장 사용 순서
 1. `index` 또는 `search`로 찾기
 2. `read_page`로 읽기
 3. 필요하면 `get_source`로 원문 확인
-4. 답변에 각주 URL 인용"""
+4. 답변에 각주 URL 인용""",
+        """Recommended order
+1. Find pages with `index` or `search`
+2. Read them with `read_page`
+3. Check the original with `get_source` if needed
+4. Cite the footnote URLs in your answer""",
+    )
+
 
 SCOPES: frozenset[str] = frozenset({"wiki", "sources", "all"})
 
@@ -116,7 +127,7 @@ def build_server(
         )
     server = FastMCP(
         "snaky",
-        instructions=INSTRUCTIONS,
+        instructions=_instructions(),
         auth=auth,
         auth_server_provider=signin,
         transport_security=_allowed_addresses(settings),
@@ -124,37 +135,54 @@ def build_server(
     if signin is not None:
         server.custom_route(PAGE_PATH, methods=["GET", "POST"])(signin.page)
 
-    @server.tool()
+    @server.tool(
+        description=tw(
+            "위키 페이지와 원본 항목을 키워드·의미로 검색한다.",
+            "Search wiki pages and source records by keyword and meaning.",
+        )
+    )
     async def search(query: str, scope: str = "all", limit: int = 10) -> list[dict[str, Any]]:
-        """위키 페이지와 원본 항목을 키워드·의미로 검색한다."""
         if scope not in SCOPES:
-            raise ValueError(f"잘못된 scope: {scope} (wiki, sources, all 중 하나)")
+            raise ValueError(
+                tw(
+                    f"잘못된 scope: {scope} (wiki, sources, all 중 하나)",
+                    f"Invalid scope: {scope} (use wiki, sources, or all)",
+                )
+            )
         hits = await searcher.search(space, query, cast(Scope, scope), limit)
         return [hit.model_dump(mode="json", exclude={"score"}) for hit in hits]
 
-    @server.tool()
+    @server.tool(
+        description=tw(
+            "위키 페이지 전체 마크다운을 읽는다. 각주 URL 이 포함된다.",
+            "Read the full Markdown of a wiki page, including footnote URLs.",
+        )
+    )
     async def read_page(path: str) -> str:
-        """위키 페이지 전체 마크다운을 읽는다. 각주 URL 이 포함된다."""
         normalized = _normalize_path(path)
         text = repo.read(normalized)
         if text is not None:
             return text
         close = difflib.get_close_matches(normalized, repo.list_pages(), n=3, cutoff=0)
-        lines = [f"페이지 없음: {normalized}"]
+        lines = [tw(f"페이지 없음: {normalized}", f"Page not found: {normalized}")]
         if close:
-            lines.append("가까운 경로: " + ", ".join(close))
+            lines.append(tw("가까운 경로: ", "Similar paths: ") + ", ".join(close))
         return "\n".join(lines)
 
-    @server.tool()
+    @server.tool(
+        description=tw(
+            "원본 항목의 내용·작성자·시각·URL 과 앞뒤 메시지를 읽는다.",
+            "Read a source record: content, author, time, URL, and nearby messages.",
+        )
+    )
     async def get_source(id: str, context: int = 0) -> dict[str, Any]:
-        """원본 항목의 내용·작성자·시각·URL 과 앞뒤 메시지를 읽는다."""
         item_id = _parse_item_id(id)
         if item_id is None:
-            return {"error": f"잘못된 원본 id: {id}"}
+            return {"error": tw(f"잘못된 원본 id: {id}", f"Invalid source id: {id}")}
         async with engine.connect() as conn:
             items = await get_items(conn, [item_id])
             if not items:
-                return {"error": f"원본 없음: {id}"}
+                return {"error": tw(f"원본 없음: {id}", f"Source not found: {id}")}
             item = items[0]
             result = _source_dict(item)
             if item.kind == Kind.DIGEST:
@@ -175,13 +203,22 @@ def build_server(
         result["after"] = after
         return result
 
-    @server.tool()
+    @server.tool(
+        description=tw(
+            "지정한 시각 이후 성공한 위키 변경 기록을 최신순으로 읽는다.",
+            "Read wiki changes since a given time, newest first.",
+        )
+    )
     async def recent_changes(since: str, limit: int = 20) -> list[dict[str, Any]]:
-        """지정한 시각 이후 성공한 위키 변경 기록을 최신순으로 읽는다."""
         try:
             start = _parse_since(since)
         except ValueError as exc:
-            raise ValueError(f"잘못된 since 형식: {since}") from exc
+            raise ValueError(
+                tw(
+                    f"잘못된 since 형식: {since}",
+                    f"Invalid since value: {since}",
+                )
+            ) from exc
         async with engine.connect() as conn:
             rows = (
                 await conn.execute(
@@ -207,12 +244,16 @@ def build_server(
                 for row in rows
             ]
 
-    @server.tool()
+    @server.tool(
+        description=tw(
+            "위키 전체 지도인 index.md 내용을 읽는다.",
+            "Read index.md, the map of the whole wiki.",
+        )
+    )
     async def index() -> str:
-        """위키 전체 지도인 index.md 내용을 읽는다."""
         text = repo.read("index")
         if text is None:
-            return "index.md 가 아직 없음"
+            return tw("index.md 가 아직 없음", "index.md does not exist yet")
         return text
 
     return server

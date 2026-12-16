@@ -4,6 +4,10 @@
 # 아래 주소는 docker compose 내부 기준이다. 호스트에서 직접 실행할 때는
 # .env의 SNAKY_DATABASE_URL을 postgresql+psycopg://snaky:snaky@localhost:5433/snaky로 바꾼다.
 
+# 화면 언어와 위키·답변 언어: ko 또는 en
+language: ko
+wiki_language: ko
+
 llm:
   # 호스트에서 띄운 LLM. compose가 host.docker.internal을 호스트로 연결한다.
   base_url: http://host.docker.internal:8000/v1

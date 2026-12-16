@@ -9,6 +9,7 @@ import signal
 import socket
 
 from snaky.config import Settings
+from snaky.i18n import tr
 from snaky.progress import pinned, status
 from snaky.serve.discord_app import run_discord
 from snaky.serve.mcp_server import serve_mcp
@@ -27,7 +28,10 @@ def ensure_mcp_port_available(host: str, port: int) -> None:
             sock.bind((host, port))
         except OSError as exc:
             raise RuntimeError(
-                f"MCP 포트를 사용할 수 없다: {host}:{port} ({exc.strerror or exc})"
+                tr(
+                    f"MCP 포트를 사용할 수 없다: {host}:{port} ({exc.strerror or exc})",
+                    f"The MCP port is not available: {host}:{port} ({exc.strerror or exc})",
+                )
             ) from exc
 
 
@@ -54,7 +58,13 @@ async def _finish_tasks(
             continue
         exc = task.exception()
         if exc is not None:
-            logger.error("종료하는 중에 오류가 났습니다", exc_info=exc)
+            logger.error(
+                tr(
+                    "종료하는 중에 오류가 났습니다",
+                    "Something went wrong while stopping",
+                ),
+                exc_info=exc,
+            )
 
 
 async def run_services(settings: Settings, stop: asyncio.Event) -> None:
@@ -97,12 +107,22 @@ async def run_services(settings: Settings, stop: asyncio.Event) -> None:
                 label = next(name for name, item in tasks.items() if item is task)
                 if task not in core_tasks:
                     logger.error(
-                        "Discord 봇이 오류로 멈췄습니다. 나머지는 계속 실행합니다",
+                        tr(
+                            "Discord 봇이 오류로 멈췄습니다. 나머지는 계속 실행합니다",
+                            "The Discord bot stopped with an error. Everything else keeps running",
+                        ),
                         exc_info=exc,
                     )
-                    status.rest("Discord", "멈춤", ok=False)
+                    status.rest("Discord", tr("멈춤", "stopped"), ok=False)
                     continue
-                logger.error("%s 서비스가 오류로 멈췄습니다", label, exc_info=exc)
+                logger.error(
+                    tr(
+                        "%s 서비스가 오류로 멈췄습니다",
+                        "The %s service stopped with an error",
+                    ),
+                    label,
+                    exc_info=exc,
+                )
                 failure = exc
                 stop.set()
                 break
@@ -120,7 +140,7 @@ async def run_services(settings: Settings, stop: asyncio.Event) -> None:
 
 def _panel_names(settings: Settings) -> list[str]:
     spaces = settings.spaces.values()
-    names = ["위키"]
+    names = [tr("위키", "Wiki")]
     if any(config.github is not None for config in spaces):
         names.append("GitHub")
     if any(config.notion is not None for config in spaces):
@@ -137,7 +157,7 @@ async def serve_all(settings: Settings) -> None:
 
     def request_stop() -> None:
         stop.set()
-        status.rename("종료하는 중")
+        status.rename(tr("종료하는 중", "Stopping"))
 
     installed: list[signal.Signals] = []
     for sig in (signal.SIGINT, signal.SIGTERM):

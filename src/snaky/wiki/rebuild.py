@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from snaky.core.tables import chunks, episodes, jobs, wiki_changes
+from snaky.i18n import tr, tw
 from snaky.wiki.repo import WikiRepo
 
 _TRY_LOCK_SQL = "SELECT pg_try_advisory_lock(hashtext('snaky-ingest:' || :space))"
@@ -45,7 +46,12 @@ async def rebuild(engine: AsyncEngine, repo: WikiRepo, space: str) -> RebuildRes
         locked = await lock_conn.scalar(text(_TRY_LOCK_SQL), {"space": space})
         await lock_conn.commit()
         if not locked:
-            raise WikiBusyError("다른 snaky가 이 위키를 정리하고 있습니다. 먼저 끄세요.")
+            raise WikiBusyError(
+                tr(
+                    "다른 snaky가 이 위키를 정리하고 있습니다. 먼저 끄세요.",
+                    "Another snaky is writing this wiki. Stop it first.",
+                )
+            )
         try:
             return await _rebuild(engine, repo, space)
         finally:
@@ -56,9 +62,9 @@ async def rebuild(engine: AsyncEngine, repo: WikiRepo, space: str) -> RebuildRes
 async def _rebuild(engine: AsyncEngine, repo: WikiRepo, space: str) -> RebuildResult:
     repo.ensure_init()
     # 사용자가 고치고 커밋하지 않은 내용도 기록에 남긴 뒤 비운다
-    previous = repo.commit("wiki: 다시 만들기 전 상태")
+    previous = repo.commit(tw("wiki: 다시 만들기 전 상태", "wiki: state before rebuild"))
     repo.clear_pages()
-    head = repo.commit("wiki: 처음부터 다시 만들기")
+    head = repo.commit(tw("wiki: 처음부터 다시 만들기", "wiki: rebuild from scratch"))
     try:
         requeued = await _requeue(engine, space, head)
     except BaseException:
@@ -106,7 +112,7 @@ async def _requeue(engine: AsyncEngine, space: str, head: str) -> int:
                 space=space,
                 kind="rollback",
                 commit=head,
-                reason="처음부터 다시 만들기",
+                reason=tw("처음부터 다시 만들기", "Rebuild from scratch"),
                 ok=True,
             )
         )

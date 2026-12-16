@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from snaky.core.llm import EMBED_ERRORS, LLM
 from snaky.core.tables import chunks, items
+from snaky.i18n import tr, tw
 
 logger = logging.getLogger(__name__)
 
@@ -139,7 +140,13 @@ class Searcher:
         try:
             vectors = await self._llm.embed([query])
         except EMBED_ERRORS as exc:
-            logger.warning("질문을 임베딩하지 못해 낱말로만 찾습니다: %s", str(exc)[:200])
+            logger.warning(
+                tr(
+                    "질문을 임베딩하지 못해 낱말로만 찾습니다: %s",
+                    "Could not embed the question, searching by keyword only: %s",
+                ),
+                str(exc)[:200],
+            )
             return []
         distance = chunks.c.embedding.cosine_distance(vectors[0])
         result = await conn.execute(
@@ -198,7 +205,7 @@ class Searcher:
                 continue
             title = row["title"] or _first_line(row["content"])
             if row["deleted"]:
-                title = f"{title} (삭제됨)"
+                title = tw(f"{title} (삭제됨)", f"{title} (deleted)")
             hits[("item", ref)] = SearchHit(
                 kind="item",
                 ref=ref,

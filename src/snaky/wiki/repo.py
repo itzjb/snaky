@@ -7,6 +7,7 @@ from datetime import date, datetime
 from importlib import resources
 from pathlib import Path
 
+from snaky.i18n import Language, tw, wiki_language
 from snaky.wiki.page import Page, PageMeta, render_page
 
 _GIT = (
@@ -19,6 +20,11 @@ _GIT = (
     "commit.gpgsign=false",
 )
 _EXCLUDED_PAGES = {"SCHEMA", "index", "log"}
+
+
+def _schema_template(language: Language) -> str:
+    name = "SCHEMA.md" if language == "ko" else "SCHEMA.en.md"
+    return (resources.files("snaky.wiki") / "templates" / name).read_text(encoding="utf-8")
 
 
 class WikiRepo:
@@ -47,6 +53,9 @@ class WikiRepo:
     def ensure_init(self) -> None:
         """저장소가 없으면 만들고 기본 페이지와 첫 커밋을 준비한다."""
         if (self.root / ".git").exists():
+            # 작성 규칙은 LLM이 매번 읽는다. 사용자가 고치지 않았을 때만 언어를 맞춘다
+            if self.read("SCHEMA") == _schema_template("en" if wiki_language() == "ko" else "ko"):
+                self.write("SCHEMA", _schema_template(wiki_language()))
             return
 
         self.root.mkdir(parents=True, exist_ok=True)
@@ -54,10 +63,9 @@ class WikiRepo:
         self._git("init", "-q")
         self._git("symbolic-ref", "HEAD", "refs/heads/main")
 
-        template = resources.files("snaky.wiki") / "templates" / "SCHEMA.md"
-        self.write("SCHEMA", template.read_text(encoding="utf-8"))
+        self.write("SCHEMA", _schema_template(wiki_language()))
         self._write_blank()
-        self.commit("init: 위키 저장소 생성")
+        self.commit(tw("init: 위키 저장소 생성", "init: create wiki repository"))
 
     def clear_pages(self) -> None:
         """페이지와 목차·변경 기록을 처음 상태로 비운다. 작성 규칙(SCHEMA)은 남긴다."""
@@ -71,13 +79,13 @@ class WikiRepo:
         self._write_blank()
 
     def _write_blank(self) -> None:
-        self.write("index", "# 목차\n")
-        self.write("log", "# 변경 기록\n")
+        self.write("index", tw("# 목차\n", "# Index\n"))
+        self.write("log", tw("# 변경 기록\n", "# Changelog\n"))
 
         overview = Page(
             path="overview",
             meta=PageMeta(
-                title="프로젝트 개요",
+                title=tw("프로젝트 개요", "Project overview"),
                 type="overview",
                 updated=date.today(),
             ),

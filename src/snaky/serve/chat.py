@@ -24,6 +24,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.llm import LLM, LLMClient, LLMOutputError
 from snaky.core.tables import items
+from snaky.i18n import prompt_name, tr
 from snaky.progress import ticking
 from snaky.search.searcher import Searcher
 from snaky.serve.answer import AnswerResult, answer_question
@@ -34,7 +35,12 @@ MAX_TURNS = 5
 # 답이 길어도 풀어 쓰기에는 앞부분이면 충분하다
 ANSWER_CONTEXT_CHARS = 600
 EXIT_COMMANDS = frozenset({"/bye", "/exit", "/quit"})
-UNKNOWN_TEXT = "기록에서 근거를 찾지 못했어요."
+
+
+def _unknown_text() -> str:
+    return tr("기록에서 근거를 찾지 못했어요.", "I found no evidence in your records.")
+
+
 _USER_MARKER = "<!-- user -->"
 
 Read = Callable[[], Awaitable[str]]
@@ -74,7 +80,7 @@ class ChatSession:
         self._space = space
         self._template = Environment(
             loader=PackageLoader("snaky.serve", "prompts"), autoescape=False
-        ).get_template("condense.j2")
+        ).get_template(prompt_name("condense.j2"))
         self.turns: deque[Turn] = deque(maxlen=MAX_TURNS)
 
     async def ask(self, question: str) -> ChatReply:
@@ -82,7 +88,7 @@ class ChatSession:
         result = await answer_question(
             self._engine, self._llm, self._searcher, self._repo, self._space, asked
         )
-        answer = result.text if result.known else UNKNOWN_TEXT
+        answer = result.text if result.known else _unknown_text()
         self.turns.append(Turn(asked, answer[:ANSWER_CONTEXT_CHARS]))
         return ChatReply(asked=asked, result=result)
 
@@ -109,9 +115,9 @@ def format_chat_reply(question: str, reply: ChatReply) -> str:
             for item in result.citations
         ]
     else:
-        lines.append(UNKNOWN_TEXT)
+        lines.append(_unknown_text())
         if result.nearest:
-            lines.append(typer.style("  가장 가까운 자료", dim=True))
+            lines.append(typer.style(tr("  가장 가까운 자료", "  Closest records"), dim=True))
         sources = [
             (hit.title, f"{hit.date:%m/%d}" if hit.date else "", hit.url or "")
             for hit in result.nearest
@@ -128,7 +134,7 @@ async def _ask_or_cancel(session: ChatSession, question: str) -> ChatReply | Non
     loop = asyncio.get_running_loop()
     loop.add_signal_handler(signal.SIGINT, task.cancel)
     try:
-        async with ticking("snaky", lambda: "찾는 중…"):
+        async with ticking("snaky", lambda: tr("찾는 중…", "searching…")):
             return await task
     except asyncio.CancelledError:
         if task.cancelled():
@@ -152,10 +158,10 @@ async def chat_loop(session: ChatSession, read: Read) -> None:
             reply = await _ask_or_cancel(session, question)
         except Exception as exc:  # noqa: BLE001 — 한 번 실패해도 대화는 이어 간다
             reason = (str(exc).splitlines() or [""])[0][:200] or type(exc).__name__
-            typer.echo(f"답하지 못했습니다: {reason}\n")
+            typer.echo(tr(f"답하지 못했습니다: {reason}\n", f"Could not answer: {reason}\n"))
             continue
         if reply is None:
-            typer.echo("취소했습니다.\n")
+            typer.echo(tr("취소했습니다.\n", "Cancelled.\n"))
             continue
         typer.echo(f"{format_chat_reply(question, reply)}\n")
 
@@ -171,9 +177,19 @@ async def run_chat(settings: Settings) -> None:
                     select(func.count()).select_from(items).where(items.c.space == space)
                 )
             ).scalar_one()
-        typer.echo(f"{space}의 기록 {count:,}건에서 찾습니다. 끝내려면 /bye")
+        typer.echo(
+            tr(
+                f"{space}의 기록 {count:,}건에서 찾습니다. 끝내려면 /bye",
+                f"Searching {space} with {count:,} records. Type /bye to quit",
+            )
+        )
         if not count:
-            typer.echo("아직 모은 기록이 없습니다. 먼저 서버를 켜서 수집하세요.")
+            typer.echo(
+                tr(
+                    "아직 모은 기록이 없습니다. 먼저 서버를 켜서 수집하세요.",
+                    "No records yet. Start the server first to collect some.",
+                )
+            )
         typer.echo("")
         prompt: PromptSession[str] = PromptSession()
 

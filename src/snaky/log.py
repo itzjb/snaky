@@ -8,6 +8,7 @@ import shutil
 import sys
 
 from snaky.banner import ACCENT, DIM, ERROR, WARN, WIDTH, paint, text_width
+from snaky.i18n import tr
 from snaky.progress import LABEL_WIDTH, pad, status, use_color
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
@@ -17,23 +18,24 @@ ERROR_DETAIL_CHARS = 200
 # 요청마다 한 줄씩 찍는 라이브러리. 평소에는 경고부터, DEBUG에서는 모두 보여 준다.
 NOISY_LOGGERS = ("httpx", "openai", "mcp", "uvicorn", "discord", "alembic")
 
-_LABELS = (
-    ("snaky.collectors.notion", "Notion"),
-    ("snaky.collectors.github", "GitHub"),
-    ("snaky.collectors.discord", "Discord"),
-    ("snaky.serve.discord_app", "Discord"),
-    ("snaky.wiki", "위키"),
-    ("snaky.search", "검색"),
-    ("snaky.serve.signin", "MCP"),
-    ("snaky.serve.share", "MCP"),
-    ("discord", "Discord"),
-    ("uvicorn", "MCP"),
-    ("mcp", "MCP"),
-)
+def _labels() -> tuple[tuple[str, str], ...]:
+    return (
+        ("snaky.collectors.notion", "Notion"),
+        ("snaky.collectors.github", "GitHub"),
+        ("snaky.collectors.discord", "Discord"),
+        ("snaky.serve.discord_app", "Discord"),
+        ("snaky.wiki", tr("위키", "Wiki")),
+        ("snaky.search", tr("검색", "Search")),
+        ("snaky.serve.signin", "MCP"),
+        ("snaky.serve.share", "MCP"),
+        ("discord", "Discord"),
+        ("uvicorn", "MCP"),
+        ("mcp", "MCP"),
+    )
 
 
 def _label(name: str) -> str:
-    return next((label for prefix, label in _LABELS if name.startswith(prefix)), "snaky")
+    return next((label for prefix, label in _labels() if name.startswith(prefix)), "snaky")
 
 
 def wrap(text: str, columns: int) -> list[str]:

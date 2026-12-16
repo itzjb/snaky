@@ -6,6 +6,7 @@ from datetime import datetime
 
 from pydantic import BaseModel
 
+from snaky.i18n import tw
 from snaky.wiki.page import PageMeta
 
 
@@ -25,7 +26,7 @@ def _index_line(path: str, metas: dict[str, PageMeta], summaries: dict[str, str]
 def build_index(metas: dict[str, PageMeta], summaries: dict[str, str]) -> str:
     """페이지 frontmatter 로 index.md 본문을 만든다. 최상위 페이지 → 폴더별 그룹."""
     if not metas:
-        return "# 목차\n"
+        return tw("# 목차\n", "# Index\n")
 
     top_level = sorted(path for path in metas if "/" not in path)
     folders: dict[str, list[str]] = {}
@@ -40,7 +41,7 @@ def build_index(metas: dict[str, PageMeta], summaries: dict[str, str]) -> str:
     for folder in sorted(folders):
         lines = [_index_line(path, metas, summaries) for path in sorted(folders[folder])]
         sections.append(f"## {folder}\n\n" + "\n".join(lines))
-    return "# 목차\n\n" + "\n\n".join(sections) + "\n"
+    return tw("# 목차\n\n", "# Index\n\n") + "\n\n".join(sections) + "\n"
 
 
 def _change_line(change: PageChange) -> str:

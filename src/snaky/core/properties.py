@@ -6,6 +6,7 @@ import re
 from typing import Any
 
 from snaky.core.types import SourceItem
+from snaky.i18n import tw
 
 # 관계 속성은 상대 페이지의 id만 담고 있어 읽거나 찾을 때 도움이 되지 않는다
 _ID_RE = re.compile(r"[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}", re.IGNORECASE)
@@ -13,7 +14,7 @@ _ID_RE = re.compile(r"[0-9a-f]{8}-?(?:[0-9a-f]{4}-?){3}[0-9a-f]{12}", re.IGNOREC
 
 def _text(value: Any) -> str:
     if isinstance(value, bool):
-        return "예" if value else "아니오"
+        return tw("예", "yes") if value else tw("아니오", "no")
     if isinstance(value, list):
         return ", ".join(filter(None, map(_text, value)))
     if isinstance(value, dict):

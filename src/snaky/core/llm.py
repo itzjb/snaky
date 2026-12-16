@@ -12,6 +12,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from pydantic import BaseModel, ValidationError
 
 from snaky.config import EmbeddingConfig, EndpointConfig
+from snaky.i18n import tr, tw
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -19,10 +20,16 @@ T = TypeVar("T", bound=BaseModel)
 Effort = Literal["none", "low"]
 
 EMBED_BATCH_SIZE = 64
-RETRY_MESSAGE = (
-    "이전 응답을 JSON으로 파싱하지 못했다: {error}\n"
-    "{schema} 스키마에 맞는 JSON 객체만 출력하라. 코드펜스나 설명을 붙이지 마라."
-)
+
+
+def _retry_message(error: Exception, schema: str) -> str:
+    return tw(
+        f"이전 응답을 JSON으로 파싱하지 못했다: {error}\n"
+        f"{schema} 스키마에 맞는 JSON 객체만 출력하라. 코드펜스나 설명을 붙이지 마라.",
+        f"Your previous reply could not be parsed as JSON: {error}\n"
+        f"Reply with one JSON object that matches the {schema} schema. "
+        "Do not add a code fence or an explanation.",
+    )
 
 
 class LLMOutputError(Exception):
@@ -49,7 +56,7 @@ def _extract_json(text: str) -> str:
     """
     start = text.find("{")
     if start == -1:
-        raise ValueError("응답에서 JSON 객체를 찾지 못했다")
+        raise ValueError(tw("응답에서 JSON 객체를 찾지 못했다", "no JSON object in the reply"))
     value, _ = json.JSONDecoder(strict=False).raw_decode(text, start)
     return json.dumps(value, ensure_ascii=False)
 
@@ -112,12 +119,15 @@ class LLMClient(LLM):
                 messages.append(
                     {
                         "role": "user",
-                        "content": RETRY_MESSAGE.format(
-                            error=exc, schema=schema.__name__
-                        ),
+                        "content": _retry_message(exc, schema.__name__),
                     }
                 )
-        raise LLMOutputError(f"두 번 모두 JSON으로 파싱하지 못했다: {last_error}")
+        raise LLMOutputError(
+            tr(
+                f"두 번 모두 JSON으로 파싱하지 못했다: {last_error}",
+                f"Could not parse the reply as JSON twice: {last_error}",
+            )
+        )
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         vectors: list[list[float]] = []
@@ -129,16 +139,27 @@ class LLMClient(LLM):
             ordered = sorted(response.data, key=lambda item: item.index)
             if len(ordered) != len(batch):
                 raise LLMOutputError(
-                    f"임베딩 개수가 요청과 다르다: {len(ordered)} != {len(batch)}"
+                    tr(
+                        f"임베딩 개수가 요청과 다르다: {len(ordered)} != {len(batch)}",
+                        f"Wrong number of embeddings: {len(ordered)} != {len(batch)}",
+                    )
                 )
             for item in ordered:
                 vector = list(item.embedding)
                 if len(vector) != self._emb.dim:
                     raise LLMOutputError(
-                        f"임베딩 차원이 설정과 다르다: {len(vector)} != {self._emb.dim}"
+                        tr(
+                            f"임베딩 차원이 설정과 다르다: {len(vector)} != {self._emb.dim}",
+                            f"Embedding dimension differs from the settings: {len(vector)} != {self._emb.dim}",
+                        )
                     )
                 if not all(map(math.isfinite, vector)):
-                    raise LLMOutputError("임베딩에 숫자가 아닌 값(NaN)이 있다")
+                    raise LLMOutputError(
+                        tr(
+                            "임베딩에 숫자가 아닌 값(NaN)이 있다",
+                            "An embedding contains a value that is not a number (NaN)",
+                        )
+                    )
                 vectors.append(vector)
         return vectors
 
@@ -168,13 +189,18 @@ class FakeLLM(LLM):
             raw = self._replies(system, user)
         else:
             if not self._replies:
-                raise LLMOutputError("FakeLLM에 응답이 없다")
+                raise LLMOutputError(tr("FakeLLM에 응답이 없다", "FakeLLM has no replies"))
             raw = self._replies[min(self._index, len(self._replies) - 1)]
             self._index += 1
         try:
             return schema.model_validate_json(_extract_json(raw))
         except (ValueError, ValidationError) as exc:
-            raise LLMOutputError(f"FakeLLM 응답을 파싱하지 못했다: {exc}") from exc
+            raise LLMOutputError(
+                tr(
+                    f"FakeLLM 응답을 파싱하지 못했다: {exc}",
+                    f"Could not parse the FakeLLM reply: {exc}",
+                )
+            ) from exc
 
     async def embed(self, texts: list[str]) -> list[list[float]]:
         return [self._vector(text) for text in texts]

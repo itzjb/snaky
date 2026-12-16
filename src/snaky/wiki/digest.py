@@ -24,6 +24,7 @@ from snaky.core.items import get_items, upsert_item
 from snaky.core.llm import LLM, Effort
 from snaky.core.tables import cursors, items
 from snaky.core.types import Kind, Lane, SourceItem, SourceItemIn
+from snaky.i18n import prompt_name, tr, tw
 from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.wiki.episodes import DISCORD_QUIET, touch_episode
@@ -212,10 +213,10 @@ def _line(message: SourceItem, zone: ZoneInfo, ids: dict[str, int]) -> str:
     attachments = message.metadata.get("attachments") or []
     if attachments:
         names = ", ".join(str(name) for name, _url in attachments)
-        body = f"{body} (첨부: {names})".strip()
+        body = tw(f"{body} (첨부: {names})", f"{body} (attached: {names})").strip()
     at = message.created_at.astimezone(zone)
     target = ids.get(f"{message.metadata.get('channel_id')}/{message.metadata.get('reply_to')}")
-    mark = f" ({target}번에 답장)" if target is not None else ""
+    mark = tw(f" ({target}번에 답장)", f" (reply to {target})") if target is not None else ""
     return f"[{message.id}] {at:%Y-%m-%d %H:%M} {message.author}{mark}: {body}"
 
 
@@ -228,7 +229,15 @@ def _sections(messages: list[SourceItem], zone: ZoneInfo) -> list[dict[str, obje
             _line(message, zone, ids)
         )
     return [
-        {"name": "채널" if thread is None else f"스레드 {number}", "lines": lines}
+        {
+            "name": tw("채널", "Channel")
+            if thread is None
+            else tw(
+                f"스레드 {number}",
+                f"Thread {number}",
+            ),
+            "lines": lines,
+        }
         for number, (thread, lines) in enumerate(threads.items(), start=1)
     ]
 
@@ -236,10 +245,10 @@ def _sections(messages: list[SourceItem], zone: ZoneInfo) -> list[dict[str, obje
 def render_topic(topic: Topic) -> str:
     parts = [topic.summary.strip()]
     for name, lines in (
-        ("흐름", topic.flow),
-        ("결정", topic.decisions),
-        ("이유", topic.reasons),
-        ("남은 일", topic.todos),
+        (tw("흐름", "How it went"), topic.flow),
+        (tw("결정", "Decisions"), topic.decisions),
+        (tw("이유", "Reasons"), topic.reasons),
+        (tw("남은 일", "To do"), topic.todos),
     ):
         kept = [f"- {line.strip()}" for line in lines if line.strip()]
         if kept:
@@ -290,7 +299,7 @@ async def _digest_window(
         previous = await _previous(conn, space, channel_id)
     prompt = (
         prompt_environment()
-        .get_template("digest.j2")
+        .get_template(prompt_name("digest.j2"))
         .render(
             channel=messages[0].metadata.get("channel_name") or channel_id,
             previous=previous,
@@ -339,7 +348,12 @@ async def run_digest(
         locked = await lock_conn.scalar(text(_TRY_LOCK_SQL), {"space": space})
         await lock_conn.commit()
         if not locked:
-            raise DigestBusyError("이미 Discord 대화를 정리하고 있습니다.")
+            raise DigestBusyError(
+                tr(
+                    "이미 Discord 대화를 정리하고 있습니다.",
+                    "Discord messages are already being digested.",
+                )
+            )
         try:
             return await _run(engine, llm, indexer, space, config, now, everything)
         finally:
@@ -372,7 +386,7 @@ async def _run(
     for done, (channel_id, result, window) in enumerate(work):
         if result.error:
             continue
-        status.update(STATUS, "대화 정리하는 중", done, len(work))
+        status.update(STATUS, tr("대화 정리하는 중", "digesting messages"), done, len(work))
         try:
             result.topics += await _digest_window(
                 engine, llm, indexer, space, config, channel_id, window, now
@@ -381,7 +395,10 @@ async def _run(
             result.error = " ".join(str(exc).split())[:200] or type(exc).__name__
             # 대화 내용이 새지 않게 개수만 남긴다
             logger.warning(
-                "#%s 메시지 %d건을 정리하지 못했습니다. 다음에 다시 합니다: %s",
+                tr(
+                    "#%s 메시지 %d건을 정리하지 못했습니다. 다음에 다시 합니다: %s",
+                    "#%s: could not digest %d messages. Trying again later: %s",
+                ),
                 result.channel,
                 len(window),
                 result.error,
@@ -448,12 +465,20 @@ class DigestSchedule:
             self.retry_at = now + timedelta(minutes=1)
             return True
         except Exception:
-            logger.exception("Discord 대화를 정리하다 오류가 났습니다")
+            logger.exception(
+                tr(
+                    "Discord 대화를 정리하다 오류가 났습니다",
+                    "Something went wrong while digesting Discord messages",
+                )
+            )
             results, failed = [], True
         messages = sum(result.messages for result in results)
         if messages:
             logger.info(
-                "Discord 메시지 %d건을 주제 %d개로 정리했습니다",
+                tr(
+                    "Discord 메시지 %d건을 주제 %d개로 정리했습니다",
+                    "Digested %d Discord messages into %d topics",
+                ),
                 messages,
                 sum(result.topics for result in results),
                 extra={"mark": "✓"},
@@ -483,9 +508,20 @@ async def digest_loop(
             try:
                 await schedule.tick(clock())
             except Exception:
-                logger.exception("Discord 정리 예약을 확인하다 오류가 났습니다")
+                logger.exception(
+                    tr(
+                        "Discord 정리 예약을 확인하다 오류가 났습니다",
+                        "Something went wrong with the Discord digest schedule",
+                    )
+                )
         upcoming = min(next_slot(s.config, clock()) for s in schedules)
-        status.rest(STATUS, f"연결됨 · 다음 정리 {upcoming:%H:%M}")
+        status.rest(
+            STATUS,
+            tr(
+                f"연결됨 · 다음 정리 {upcoming:%H:%M}",
+                f"connected · next digest {upcoming:%H:%M}",
+            ),
+        )
         # 컴퓨터가 잠들었다 깨도 늦지 않게 짧게 나눠 기다린다
         await asyncio.sleep(TICK_SECONDS)
 

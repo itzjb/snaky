@@ -10,6 +10,8 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ValidationError
 
+from snaky.i18n import tr
+
 DISCORD_API_BASE = "https://discord.com/api/v10"
 TIMEOUT_SECONDS = 10.0
 TEXT_CHANNEL_TYPES = (0, 5)
@@ -42,11 +44,17 @@ class DiscoveryError(RuntimeError):
     def hint(self) -> str:
         """사용자가 무엇을 고쳐야 하는지 알려 주는 한 줄."""
         if self.status in (401, 403):
-            return f"키나 토큰이 거부됐습니다 (HTTP {self.status})."
+            return tr(
+                f"키나 토큰이 거부됐습니다 (HTTP {self.status}).",
+                f"The key or token was rejected (HTTP {self.status}).",
+            )
         if self.status == 404:
-            return "주소를 찾을 수 없습니다 (HTTP 404)."
+            return tr("주소를 찾을 수 없습니다 (HTTP 404).", "Address not found (HTTP 404).")
         if self.status is not None:
-            return f"서버가 오류를 돌려줬습니다 (HTTP {self.status})."
+            return tr(
+                f"서버가 오류를 돌려줬습니다 (HTTP {self.status}).",
+                f"The server returned an error (HTTP {self.status}).",
+            )
         return str(self)
 
 
@@ -94,15 +102,29 @@ def _request_json(method: str, url: str, **kwargs: Any) -> Any:
     try:
         response = httpx.request(method, url, **kwargs)
     except (httpx.HTTPError, httpx.InvalidURL) as exc:
-        raise DiscoveryError(f"{url} 요청 실패: {exc}") from exc
+        raise DiscoveryError(
+            tr(
+                f"{url} 요청 실패: {exc}",
+                f"Request to {url} failed: {exc}",
+            )
+        ) from exc
     if not response.is_success:
         raise DiscoveryError(
-            f"{url} 응답 오류: HTTP {response.status_code}", status=response.status_code
+            tr(
+                f"{url} 응답 오류: HTTP {response.status_code}",
+                f"{url} returned HTTP {response.status_code}",
+            ),
+            status=response.status_code,
         )
     try:
         return response.json()
     except ValueError as exc:
-        raise DiscoveryError(f"{url} 응답을 JSON으로 읽지 못함") from exc
+        raise DiscoveryError(
+            tr(
+                f"{url} 응답을 JSON으로 읽지 못함",
+                f"Could not read the reply from {url} as JSON",
+            )
+        ) from exc
 
 
 def discover_models(base_url: str, api_key: str) -> list[str]:
@@ -110,11 +132,21 @@ def discover_models(base_url: str, api_key: str) -> list[str]:
     url = f"{base_url.rstrip('/')}/models"
     data = _request_json("GET", url, headers=_bearer_headers(api_key))
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
-        raise DiscoveryError("모델 목록 응답 형식이 올바르지 않음")
+        raise DiscoveryError(
+            tr(
+                "모델 목록 응답 형식이 올바르지 않음",
+                "The model list has an unexpected format",
+            )
+        )
     models: list[str] = []
     for entry in data["data"]:
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
-            raise DiscoveryError("모델 목록 응답 형식이 올바르지 않음")
+            raise DiscoveryError(
+                tr(
+                    "모델 목록 응답 형식이 올바르지 않음",
+                    "The model list has an unexpected format",
+                )
+            )
         models.append(entry["id"])
     return models
 
@@ -166,13 +198,23 @@ def discover_discord_guilds(token: str) -> list[DiscordGuild]:
         headers={"Authorization": f"Bot {token}"},
     )
     if not isinstance(data, list):
-        raise DiscoveryError("Discord 길드 목록 응답 형식이 올바르지 않음")
+        raise DiscoveryError(
+            tr(
+                "Discord 길드 목록 응답 형식이 올바르지 않음",
+                "The Discord server list has an unexpected format",
+            )
+        )
     guilds: list[DiscordGuild] = []
     for entry in data:
         try:
             guilds.append(DiscordGuild.model_validate(entry))
         except ValidationError as exc:
-            raise DiscoveryError("Discord 길드 목록 응답 형식이 올바르지 않음") from exc
+            raise DiscoveryError(
+                tr(
+                    "Discord 길드 목록 응답 형식이 올바르지 않음",
+                    "The Discord server list has an unexpected format",
+                )
+            ) from exc
     return guilds
 
 
@@ -184,7 +226,12 @@ def discover_discord_channels(token: str, guild_id: int) -> list[DiscordChannel]
         headers={"Authorization": f"Bot {token}"},
     )
     if not isinstance(data, list):
-        raise DiscoveryError("Discord 채널 목록 응답 형식이 올바르지 않음")
+        raise DiscoveryError(
+            tr(
+                "Discord 채널 목록 응답 형식이 올바르지 않음",
+                "The Discord channel list has an unexpected format",
+            )
+        )
     channels: list[DiscordChannel] = []
     for entry in data:
         if not isinstance(entry, dict) or entry.get("type") not in TEXT_CHANNEL_TYPES:
@@ -192,7 +239,12 @@ def discover_discord_channels(token: str, guild_id: int) -> list[DiscordChannel]
         try:
             channels.append(DiscordChannel.model_validate(entry))
         except ValidationError as exc:
-            raise DiscoveryError("Discord 채널 목록 응답 형식이 올바르지 않음") from exc
+            raise DiscoveryError(
+                tr(
+                    "Discord 채널 목록 응답 형식이 올바르지 않음",
+                    "The Discord channel list has an unexpected format",
+                )
+            ) from exc
     return channels
 
 
@@ -211,7 +263,12 @@ def discover_discord_app(token: str) -> DiscordApp:
             ),
         )
     except (KeyError, TypeError, ValueError, AttributeError) as exc:
-        raise DiscoveryError("Discord 앱 정보 응답 형식이 올바르지 않음") from exc
+        raise DiscoveryError(
+            tr(
+                "Discord 앱 정보 응답 형식이 올바르지 않음",
+                "The Discord app details have an unexpected format",
+            )
+        ) from exc
 
 
 def discover_github_repos(token: str) -> list[str]:
@@ -226,7 +283,12 @@ def discover_github_repos(token: str) -> list[str]:
         params={"per_page": 100, "sort": "pushed"},
     )
     if not isinstance(data, list):
-        raise DiscoveryError("GitHub 레포 목록 응답 형식이 올바르지 않음")
+        raise DiscoveryError(
+            tr(
+                "GitHub 레포 목록 응답 형식이 올바르지 않음",
+                "The GitHub repo list has an unexpected format",
+            )
+        )
     return [
         entry["full_name"]
         for entry in data
@@ -248,11 +310,11 @@ def _notion_title(entry: dict[str, Any]) -> str:
             None,
         )
     if not isinstance(parts, list):
-        return "(제목 없음)"
+        return tr("(제목 없음)", "(untitled)")
     text = "".join(
         str(part.get("plain_text", "")) for part in parts if isinstance(part, dict)
     )
-    return text.strip() or "(제목 없음)"
+    return text.strip() or tr("(제목 없음)", "(untitled)")
 
 
 def discover_notion_targets(token: str) -> list[NotionTarget]:
@@ -271,7 +333,12 @@ def discover_notion_targets(token: str) -> list[NotionTarget]:
         json={"page_size": 100},
     )
     if not isinstance(data, dict) or not isinstance(data.get("results"), list):
-        raise DiscoveryError("Notion 검색 응답 형식이 올바르지 않음")
+        raise DiscoveryError(
+            tr(
+                "Notion 검색 응답 형식이 올바르지 않음",
+                "The Notion search result has an unexpected format",
+            )
+        )
     entries = [
         entry
         for entry in data["results"]

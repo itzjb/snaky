@@ -16,6 +16,7 @@ from collections.abc import Iterator
 from urllib.parse import urlsplit
 
 from snaky.config import McpConfig, Settings
+from snaky.i18n import tr
 
 logger = logging.getLogger(__name__)
 
@@ -75,11 +76,26 @@ def normalize_url(raw: str) -> str:
         valid = False
     local = parts.hostname in LOCAL_HOSTS
     if not valid or parts.scheme not in ("https", "http") or parts.username:
-        raise ShareError("https://wiki.example.com 같은 주소를 넣어 주세요.")
+        raise ShareError(
+            tr(
+                "https://wiki.example.com 같은 주소를 넣어 주세요.",
+                "Enter an address like https://wiki.example.com.",
+            )
+        )
     if parts.scheme == "http" and not local:
-        raise ShareError("인터넷에 여는 주소는 https여야 합니다.")
+        raise ShareError(
+            tr(
+                "인터넷에 여는 주소는 https여야 합니다.",
+                "A public address must use https.",
+            )
+        )
     if parts.path.rstrip("/") not in ("", "/mcp") or parts.query or parts.fragment:
-        raise ShareError("경로 없이 도메인까지만 넣어 주세요.")
+        raise ShareError(
+            tr(
+                "경로 없이 도메인까지만 넣어 주세요.",
+                "Enter the domain only, without a path.",
+            )
+        )
     return f"{parts.scheme}://{parts.netloc.lower()}"
 
 
@@ -146,15 +162,20 @@ class _Ngrok:
             error = str(entry.get("err") or "")
             if error and error != "<nil>":
                 reason = error
-        self._result.put(("error", reason or "이유를 알 수 없습니다"))
+        self._result.put(("error", reason or tr("이유를 알 수 없습니다", "unknown reason")))
         if self._opened and not self._closing:
-            logger.error("ngrok이 꺼져 팀원이 접속할 수 없습니다. snaky를 다시 켜 주세요")
+            logger.error(
+                tr(
+                    "ngrok이 꺼져 팀원이 접속할 수 없습니다. snaky를 다시 켜 주세요",
+                    "ngrok stopped, so teammates cannot connect. Restart snaky",
+                )
+            )
 
     def wait_url(self) -> str:
         try:
             kind, value = self._result.get(timeout=OPEN_SECONDS)
         except queue.Empty:
-            raise ShareError("ngrok이 응답하지 않습니다") from None
+            raise ShareError(tr("ngrok이 응답하지 않습니다", "ngrok did not respond")) from None
         if kind == "error":
             raise ShareError(" ".join(value.split())[:300])
         return value
@@ -191,7 +212,11 @@ def team_address(settings: Settings) -> Iterator[Settings]:
         saved = config.public_url
         if saved.startswith("http://") and _is_lan(saved) and current and current != saved:
             logger.warning(
-                "와이파이 주소가 %s로 바뀌었습니다. 팀원에게 등록 명령을 다시 보내 주세요", current
+                tr(
+                    "와이파이 주소가 %s로 바뀌었습니다. 팀원에게 등록 명령을 다시 보내 주세요",
+                    "Your Wi-Fi address changed to %s. Send your teammates the new command",
+                ),
+                current,
             )
             settings = _with_url(settings, current)
         yield settings
@@ -204,9 +229,20 @@ def team_address(settings: Settings) -> Iterator[Settings]:
             tunnel = _Ngrok(config.port)
             url = tunnel.wait_url()
         except FileNotFoundError:
-            logger.error("ngrok이 설치돼 있지 않아 이 컴퓨터에서만 접속할 수 있습니다")
+            logger.error(
+                tr(
+                    "ngrok이 설치돼 있지 않아 이 컴퓨터에서만 접속할 수 있습니다",
+                    "ngrok is not installed, so only this computer can connect",
+                )
+            )
         except (OSError, ShareError) as exc:
-            logger.error("ngrok을 열지 못해 이 컴퓨터에서만 접속할 수 있습니다: %s", exc)
+            logger.error(
+                tr(
+                    "ngrok을 열지 못해 이 컴퓨터에서만 접속할 수 있습니다: %s",
+                    "Could not open ngrok, so only this computer can connect: %s",
+                ),
+                exc,
+            )
         yield _with_url(settings, url)
     finally:
         if tunnel is not None:

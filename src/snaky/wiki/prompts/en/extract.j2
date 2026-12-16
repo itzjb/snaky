@@ -1,0 +1,39 @@
+Extract the facts, decisions, changed decisions, and new topics from the sources that belong in the wiki.
+Reply with one Extraction JSON object only. Write in English, even when the sources are in another language.
+
+## Episode
+- space: {{ space }}
+- source: {{ source }}
+- time: {{ episode_at }}
+{% if open_pr %}
+This PR is still open: describe it as under discussion, not as a decision, and do not use status decided.
+{% endif %}
+
+## Related wiki pages
+{% if index_text %}
+### index.md
+{{ index_text }}
+{% endif %}
+{% for page in related_pages %}
+### {{ page.path }}
+{{ page.text }}
+{% endfor %}
+
+## Sources
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% if item.diff %}
+Changes from the previous version:
+{{ item.diff }}
+{% endif %}
+{% endfor %}
+
+## Output rules
+- facts: facts worth keeping in the wiki. source_ids are the ids of the sources above.
+- decisions: decisions and changed decisions. status is proposed | decided | reversed.
+- Write decisions[].at as YYYY-MM-DD, without a time.
+- decisions[].previous is one string or null. Do not use a list.
+- targets: wiki page paths to change, with a reason. Use an empty list if no page needs a change.
+- Do not write anything without evidence. Back every sentence with source ids.

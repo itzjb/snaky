@@ -9,6 +9,7 @@ from sqlalchemy import insert, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from snaky.core.tables import episodes, jobs, wiki_changes
+from snaky.i18n import tr, tw
 from snaky.search.indexer import Indexer
 from snaky.wiki.repo import WikiRepo
 
@@ -31,9 +32,9 @@ def _ensure_commit(repo: WikiRepo, sha: str) -> None:
             text=True,
         )
     except OSError as exc:
-        raise ValueError(f"알 수 없는 커밋: {sha}") from exc
+        raise ValueError(tr(f"알 수 없는 커밋: {sha}", f"Unknown commit: {sha}")) from exc
     if result.returncode != 0:
-        raise ValueError(f"알 수 없는 커밋: {sha}")
+        raise ValueError(tr(f"알 수 없는 커밋: {sha}", f"Unknown commit: {sha}"))
 
 
 async def rollback(
@@ -110,7 +111,7 @@ async def _rollback(
                 pages=repo.list_pages(),
                 source_ids=[],
                 episode_id=None,
-                reason=f"{sha[:7]}로 되돌리기",
+                reason=tw(f"{sha[:7]}로 되돌리기", f"Roll back to {sha[:7]}"),
                 ok=True,
             )
         )

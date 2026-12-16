@@ -20,6 +20,7 @@ from sqlalchemy import insert, select
 from snaky.core.llm import Effort, LLMOutputError
 from snaky.core.tables import episodes, wiki_changes
 from snaky.core.types import SourceItem
+from snaky.i18n import prompt_name, tr, tw
 from snaky.wiki.footnotes import fill_footnotes
 from snaky.wiki.indexlog import PageChange, commit_message, prepend_log
 from snaky.wiki.ingest import IngestPipeline, PageDraft, prompt_environment, prompt_items
@@ -89,19 +90,27 @@ def check_plan(plan: Plan, item_ids: set[int]) -> list[str]:
     missing = sorted(item_ids - planned - skipped)
     if missing:
         errors.append(
-            "pages 에도 skipped 에도 없는 원본: " + ", ".join(f"s{i}" for i in missing)
+            tw(
+                "pages 에도 skipped 에도 없는 원본: ",
+                "Sources missing from both pages and skipped: ",
+            )
+            + ", ".join(f"s{i}" for i in missing)
         )
     seen: set[str] = set()
     for page in plan.pages:
         if not _PATH_RE.fullmatch(page.path):
-            errors.append(f"쓸 수 없는 경로: {page.path}")
+            errors.append(tw(f"쓸 수 없는 경로: {page.path}", f"Path not allowed: {page.path}"))
         if page.path in seen:
-            errors.append(f"두 번 나온 페이지: {page.path}")
+            errors.append(tw(f"두 번 나온 페이지: {page.path}", f"Page listed twice: {page.path}"))
         seen.add(page.path)
         if len(page.source_ids) > PAGE_ITEM_LIMIT:
             errors.append(
-                f"{page.path} 에 원본이 {len(page.source_ids)}개 몰렸다. "
-                f"{PAGE_ITEM_LIMIT}개 이하가 되게 주제를 나눠라"
+                tw(
+                    f"{page.path} 에 원본이 {len(page.source_ids)}개 몰렸다. "
+                    f"{PAGE_ITEM_LIMIT}개 이하가 되게 주제를 나눠라",
+                    f"{page.path} has {len(page.source_ids)} sources. "
+                    f"Split the topic so each page has {PAGE_ITEM_LIMIT} or fewer",
+                )
             )
     return errors
 
@@ -156,12 +165,17 @@ class BatchPipeline(IngestPipeline):
         repo.ensure_init()
         schema = repo.read("SCHEMA") or ""
 
-        report(f"목차 짜는 중 ({len(episode_ids):,}건)")
+        report(
+            tr(
+                f"목차 짜는 중 ({len(episode_ids):,}건)",
+                f"planning pages ({len(episode_ids):,} records)",
+            )
+        )
         plan = await self._plan(repo, schema, items)
         planned = {item_id for page in plan.pages for item_id in page.source_ids}
         result = BatchResult(
             omitted={
-                item_id: group.reason or "이유 없음"
+                item_id: group.reason or tw("이유 없음", "no reason given")
                 for group in plan.skipped
                 for item_id in group.source_ids
                 if item_id in items and item_id not in planned
@@ -170,7 +184,7 @@ class BatchPipeline(IngestPipeline):
 
         written, page_errors = await self._write_pages(repo, schema, plan, items, report)
         if written:
-            report("저장하는 중")
+            report(tr("저장하는 중", "saving"))
             await self._save(repo, space, plan, written, episode_items, items, result)
 
         for page in plan.pages:
@@ -180,7 +194,14 @@ class BatchPipeline(IngestPipeline):
             reasons = {o.source_id: o.reason for o in written[page.path].omitted}
             for item_id in page.source_ids:
                 if item_id not in used:
-                    result.omitted.setdefault(item_id, reasons.get(item_id) or "이유 없음")
+                    result.omitted.setdefault(
+                        item_id,
+                        reasons.get(item_id)
+                        or tw(
+                            "이유 없음",
+                            "no reason given",
+                        ),
+                    )
         failed_items = {
             item_id: f"{page.path}: {page_errors[page.path]}"
             for page in plan.pages
@@ -188,7 +209,10 @@ class BatchPipeline(IngestPipeline):
             for item_id in page.source_ids
         }
         for item_id in items.keys() - planned - result.omitted.keys():
-            failed_items[item_id] = "편집장이 어느 페이지에도 배정하지 않았다"
+            failed_items[item_id] = tw(
+                "편집장이 어느 페이지에도 배정하지 않았다",
+                "the editor did not assign it to any page",
+            )
         for episode_id, ids in episode_items.items():
             reason = next((failed_items[i] for i in ids if i in failed_items), None)
             if reason is not None:
@@ -210,7 +234,13 @@ class BatchPipeline(IngestPipeline):
             try:
                 return await request()
             except openai.RateLimitError:
-                logger.warning("LLM 속도 제한에 걸려 %.0f초 쉽니다", wait)
+                logger.warning(
+                    tr(
+                        "LLM 속도 제한에 걸려 %.0f초 쉽니다",
+                        "Hit the LLM rate limit, waiting %.0f seconds",
+                    ),
+                    wait,
+                )
                 await asyncio.sleep(wait)
         return await request()
 
@@ -223,7 +253,7 @@ class BatchPipeline(IngestPipeline):
         for _ in range(ATTEMPTS):
             user = (
                 prompt_environment()
-                .get_template("plan.j2")
+                .get_template(prompt_name("plan.j2"))
                 .render(
                     index_text=repo.read("index") or "",
                     items=prompt_items(list(items.values())),
@@ -255,7 +285,12 @@ class BatchPipeline(IngestPipeline):
         seats = asyncio.Semaphore(WRITERS)
 
         def progress() -> None:
-            report(f"페이지 쓰는 중 {len(written) + len(errors)}/{len(plan.pages)}")
+            report(
+                tr(
+                    f"페이지 쓰는 중 {len(written) + len(errors)}/{len(plan.pages)}",
+                    f"writing pages {len(written) + len(errors)}/{len(plan.pages)}",
+                )
+            )
 
         async def write(page: PagePlan) -> None:
             async with seats:
@@ -289,11 +324,16 @@ class BatchPipeline(IngestPipeline):
         for _ in range(ATTEMPTS):
             user = (
                 prompt_environment()
-                .get_template("write.j2")
+                .get_template(prompt_name("write.j2"))
                 .render(
                     path=page.path,
                     brief=page.brief,
-                    existing_page=existing if existing is not None else "(새 페이지)",
+                    existing_page=existing
+                    if existing is not None
+                    else tw(
+                        "(새 페이지)",
+                        "(new page)",
+                    ),
                     items=prompt_items([items[item_id] for item_id in page.source_ids]),
                     links=sorted(links - {page.path}),
                     today=date.today().isoformat(),
@@ -316,7 +356,10 @@ class BatchPipeline(IngestPipeline):
                 break
             # 형식은 맞으므로 버리지 않고, 빠뜨린 원본만 한 번 더 챙기게 한다
             errors = [
-                "각주로도 omitted 로도 다루지 않은 원본: "
+                tw(
+                    "각주로도 omitted 로도 다루지 않은 원본: ",
+                    "Sources neither cited nor listed in omitted: ",
+                )
                 + ", ".join(f"s{i}" for i in sorted(silent))
             ]
         return best, "; ".join(errors)
@@ -354,7 +397,7 @@ class BatchPipeline(IngestPipeline):
         for path, text in texts.items():
             repo.write(path, text)
         self._write_index(repo, written)
-        title = f"밀린 기록 {len(episode_items)}건"
+        title = tw(f"밀린 기록 {len(episode_items)}건", f"{len(episode_items)} queued records")
         log_text = repo.read("log") or ""
         repo.write("log", prepend_log(log_text, datetime.now(UTC), "ingest", title, changes))
         result.commit = repo.commit(commit_message("ingest", title, changes))

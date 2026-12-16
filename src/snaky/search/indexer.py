@@ -14,6 +14,7 @@ from snaky.core.llm import EMBED_ERRORS, LLM, LLMOutputError
 from snaky.core.properties import item_body
 from snaky.core.tables import chunks, items
 from snaky.core.types import Kind, SourceItem
+from snaky.i18n import tr
 from snaky.search.chunking import CHUNK_CHARS, chunk_text
 from snaky.search.searcher import page_metadata
 
@@ -224,7 +225,10 @@ class Indexer:
         """
         if dim > MAX_DIM:
             raise ValueError(
-                f"벡터 길이 {dim}은 쓸 수 없습니다. {MAX_DIM} 이하인 임베딩 모델을 고르세요."
+                tr(
+                    f"벡터 길이 {dim}은 쓸 수 없습니다. {MAX_DIM} 이하인 임베딩 모델을 고르세요.",
+                    f"Vectors of length {dim} are not supported. Choose an embedding model with {MAX_DIM} or fewer.",
+                )
             )
         # 지우기 전에 서버와 벡터 길이를 확인한다
         await self._llm.embed([PROBE_TEXT])
@@ -309,15 +313,21 @@ class Indexer:
                     )
                     continue
                 self._skipped.add(row["id"])
-                owner = f"위키 페이지 {row['owner_ref']}"
+                owner = tr(f"위키 페이지 {row['owner_ref']}", f"Wiki page {row['owner_ref']}")
                 if row["owner_type"] == "item":
                     source = await conn.scalar(
                         select(items.c.source).where(items.c.id == int(row["owner_ref"][1:]))
                     )
-                    owner = f"{source} 원본 {row['owner_ref']}"
+                    owner = tr(
+                        f"{source} 원본 {row['owner_ref']}",
+                        f"{source} source {row['owner_ref']}",
+                    )
                 # 회의 내용이 로그로 새지 않게 본문은 찍지 않는다
                 logger.warning(
-                    "%s의 %d번째 부분(%d자)은 임베딩하지 못해 낱말 검색에만 나옵니다: %s",
+                    tr(
+                        "%s의 %d번째 부분(%d자)은 임베딩하지 못해 낱말 검색에만 나옵니다: %s",
+                        "%s, part %d (%d characters): could not embed it, so it only shows up in keyword search: %s",
+                    ),
                     owner,
                     row["ord"] + 1,
                     len(row["text"]),
@@ -334,16 +344,31 @@ async def index_loop(indexer: Indexer, stop: asyncio.Event, every: float = 60.0)
             if await indexer.fill_missing():
                 continue
             if delayed:
-                logger.info("미뤄 둔 검색 색인을 마쳤습니다", extra={"mark": "✓"})
+                logger.info(
+                    tr(
+                        "미뤄 둔 검색 색인을 마쳤습니다",
+                        "Finished the delayed search index",
+                    ),
+                    extra={"mark": "✓"},
+                )
             delayed = False
         except EMBED_ERRORS as exc:
             if not delayed:
                 logger.warning(
-                    "임베딩 서버에 문제가 있어 검색 색인을 미룹니다: %s", _reason(exc)
+                    tr(
+                        "임베딩 서버에 문제가 있어 검색 색인을 미룹니다: %s",
+                        "The embedding server has a problem, so indexing is delayed: %s",
+                    ),
+                    _reason(exc),
                 )
             delayed = True
         except Exception:
-            logger.exception("검색 색인을 채우다 오류가 났습니다")
+            logger.exception(
+                tr(
+                    "검색 색인을 채우다 오류가 났습니다",
+                    "Something went wrong while filling the search index",
+                )
+            )
         try:
             await asyncio.wait_for(stop.wait(), timeout=every)
         except TimeoutError:

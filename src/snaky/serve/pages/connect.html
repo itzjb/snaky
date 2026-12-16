@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="ko">
+<html lang="{{ lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>snaky에 연결</title>
+<title>{{ tr("snaky에 연결", "Connect to snaky") }}</title>
 <style>
   :root {
     color-scheme: light dark;
@@ -49,23 +49,23 @@
 <body>
 <main>
 {% if expired %}
-  <h1>다시 시작해 주세요</h1>
-  <p>로그인 시간이 지났거나 이미 끝난 요청입니다. 쓰던 프로그램으로 돌아가 인증을 다시 눌러 주세요. Claude Code라면 /mcp에서 Authenticate를 누르면 됩니다.</p>
+  <h1>{{ tr("다시 시작해 주세요", "Please start again") }}</h1>
+  <p>{{ tr("로그인 시간이 지났거나 이미 끝난 요청입니다. 쓰던 프로그램으로 돌아가 인증을 다시 눌러 주세요. Claude Code라면 /mcp에서 Authenticate를 누르면 됩니다.", "This sign-in expired or was already used. Go back to your app and authenticate again. In Claude Code, open /mcp and choose Authenticate.") }}</p>
 {% else %}
-  <h1>snaky에 연결</h1>
-  <p>연결하면 우리 팀의 기록과 위키를 {{ app }}에서 찾아볼 수 있습니다.</p>
+  <h1>{{ tr("snaky에 연결", "Connect to snaky") }}</h1>
+  <p>{{ tr("연결하면 우리 팀의 기록과 위키를 %s에서 찾아볼 수 있습니다.", "Once connected, you can search your team's records and wiki from %s.") | format(app) }}</p>
   <form method="post" action="/connect" autocomplete="off">
     <input type="hidden" name="request" value="{{ key }}">
-    <label for="name">이름
+    <label for="name">{{ tr("이름", "Name") }}
       <input id="name" name="name" value="{{ name }}" maxlength="40" required {% if not name %}autofocus{% endif %}>
     </label>
-    <label for="code">팀 코드
+    <label for="code">{{ tr("팀 코드", "Team code") }}
       <input id="code" name="code" placeholder="XXXX-XXXX" maxlength="20" required autocapitalize="characters" spellcheck="false" {% if name %}autofocus{% endif %} {% if error %}aria-describedby="error"{% endif %}>
     </label>
     {% if error %}<p class="error" id="error" role="alert">{{ error }}</p>{% endif %}
-    <button type="submit">연결하기</button>
+    <button type="submit">{{ tr("연결하기", "Connect") }}</button>
   </form>
-  <p class="where">연결되는 곳: {{ app }} ({{ destination }})</p>
+  <p class="where">{{ tr("연결되는 곳", "Connecting to") }}: {{ app }} ({{ destination }})</p>
 {% endif %}
 </main>
 </body>

@@ -11,6 +11,8 @@ from urllib.parse import quote
 
 from sqlalchemy.engine import make_url
 
+from snaky.i18n import tr
+
 IMAGE = "pgvector/pgvector:pg16"
 CONTAINER = "snaky-postgres"
 VOLUME = "snaky-pgdata"
@@ -45,13 +47,19 @@ def _call(
         return runner(args)
     except FileNotFoundError as exc:
         raise PostgresError(
-            "Docker CLI를 찾을 수 없습니다. Docker를 설치하고 `docker` 명령이 PATH에 "
-            "있는지 확인하세요."
+            tr(
+                "Docker CLI를 찾을 수 없습니다. Docker를 설치하고 `docker` 명령이 PATH에 "
+                "있는지 확인하세요.",
+                "Docker was not found. Install Docker and check that the `docker` command is in your PATH.",
+            )
         ) from exc
     except OSError as exc:
         raise PostgresError(
-            f"Docker 명령을 실행하지 못했습니다 ({action}): {exc}. "
-            "Docker 데몬이 실행 중인지 확인하세요."
+            tr(
+                f"Docker 명령을 실행하지 못했습니다 ({action}): {exc}. "
+                "Docker 데몬이 실행 중인지 확인하세요.",
+                f"Could not run Docker ({action}): {exc}. Check that Docker is running.",
+            )
         ) from exc
 
 
@@ -61,10 +69,16 @@ def _run(
     result = _call(runner, args, action)
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
-        message = f"Docker 명령 실패 ({action}): `{' '.join(args[:3])}`"
+        message = tr(
+            f"Docker 명령 실패 ({action}): `{' '.join(args[:3])}`",
+            f"Docker command failed ({action}): `{' '.join(args[:3])}`",
+        )
         if detail:
             message += f" — {detail}"
-        message += "\nDocker가 설치되어 있고 데몬이 실행 중인지 확인하세요."
+        message += tr(
+            "\nDocker가 설치되어 있고 데몬이 실행 중인지 확인하세요.",
+            "\nCheck that Docker is installed and running.",
+        )
         raise PostgresError(message)
     return result
 
@@ -85,17 +99,25 @@ def _inspect(runner: Runner) -> dict[str, object] | None:
         "{{json .}}",
         CONTAINER,
     ]
-    result = _call(runner, args, "컨테이너 확인")
+    result = _call(runner, args, tr("컨테이너 확인", "inspect container"))
     if result.returncode != 0:
         return None
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise PostgresError(
-            f"컨테이너 '{CONTAINER}' 정보를 해석하지 못했습니다: {exc}"
+            tr(
+                f"컨테이너 '{CONTAINER}' 정보를 해석하지 못했습니다: {exc}",
+                f"Could not read the details of container '{CONTAINER}': {exc}",
+            )
         ) from exc
     if not isinstance(data, dict):
-        raise PostgresError(f"컨테이너 '{CONTAINER}' 정보 형식이 올바르지 않습니다.")
+        raise PostgresError(
+            tr(
+                f"컨테이너 '{CONTAINER}' 정보 형식이 올바르지 않습니다.",
+                f"Container '{CONTAINER}' returned details in an unexpected format.",
+            )
+        )
     return cast(dict[str, object], data)
 
 
@@ -106,9 +128,14 @@ def _validate_existing(data: dict[str, object], port: int, password: str) -> boo
     label_key, label_value = MANAGED_LABEL.split("=", 1)
     if labels.get(label_key) != label_value:
         raise PostgresError(
-            f"같은 이름의 컨테이너 '{CONTAINER}'가 있지만 snaky가 관리하는 컨테이너가 "
-            f"아닙니다(label {MANAGED_LABEL} 없음). 기존 컨테이너를 건드리지 않았습니다. "
-            "수동으로 정리하거나 컨테이너 이름을 변경하세요."
+            tr(
+                f"같은 이름의 컨테이너 '{CONTAINER}'가 있지만 snaky가 관리하는 컨테이너가 "
+                f"아닙니다(label {MANAGED_LABEL} 없음). 기존 컨테이너를 건드리지 않았습니다. "
+                "수동으로 정리하거나 컨테이너 이름을 변경하세요.",
+                f"A container named '{CONTAINER}' exists, but snaky did not create it "
+                f"(no label {MANAGED_LABEL}). It was left alone. "
+                "Remove or rename it yourself.",
+            )
         )
 
     network = _as_dict(data.get("NetworkSettings"))
@@ -122,9 +149,14 @@ def _validate_existing(data: dict[str, object], port: int, password: str) -> boo
             current_port = host_port
     if current_port != str(port):
         raise PostgresError(
-            f"관리 컨테이너 '{CONTAINER}'의 호스트 포트({current_port or '없음'})가 "
-            f"설정 포트({port})와 다릅니다. 설정의 database.port를 맞추거나 "
-            f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요."
+            tr(
+                f"관리 컨테이너 '{CONTAINER}'의 호스트 포트({current_port or '없음'})가 "
+                f"설정 포트({port})와 다릅니다. 설정의 database.port를 맞추거나 "
+                f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요.",
+                f"Container '{CONTAINER}' uses host port {current_port or 'none'}, but the settings say "
+                f"{port}. Match database.port in the settings, or remove the container with "
+                f"`docker rm -f {CONTAINER}` and try again.",
+            )
         )
 
     env_entries = config.get("Env")
@@ -136,9 +168,14 @@ def _validate_existing(data: dict[str, object], port: int, password: str) -> boo
                 break
     if current_password != password:
         raise PostgresError(
-            f"관리 컨테이너 '{CONTAINER}'의 비밀번호(POSTGRES_PASSWORD)가 현재 설정과 "
-            "다릅니다. 기존 .env의 DB URL을 유지하거나 "
-            f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요."
+            tr(
+                f"관리 컨테이너 '{CONTAINER}'의 비밀번호(POSTGRES_PASSWORD)가 현재 설정과 "
+                "다릅니다. 기존 .env의 DB URL을 유지하거나 "
+                f"`docker rm -f {CONTAINER}`로 제거한 뒤 다시 실행하세요.",
+                f"The password (POSTGRES_PASSWORD) of container '{CONTAINER}' differs from the settings. "
+                "Keep the DB URL in your existing .env, or remove the container with "
+                f"`docker rm -f {CONTAINER}` and try again.",
+            )
         )
 
     state = _as_dict(data.get("State"))
@@ -152,15 +189,19 @@ def _wait_ready(
     waited = 0.0
     last_detail = ""
     while True:
-        result = _call(runner, args, "Postgres 준비 확인")
+        result = _call(runner, args, tr("Postgres 준비 확인", "check Postgres"))
         if result.returncode == 0:
             return
         last_detail = (result.stderr or result.stdout or "").strip()
         if waited >= timeout:
             detail = f" ({last_detail})" if last_detail else ""
             raise PostgresError(
-                f"Postgres 컨테이너 '{CONTAINER}'가 {timeout:g}초 안에 준비되지 "
-                f"않았습니다{detail}. `docker logs {CONTAINER}`로 상태를 확인하세요."
+                tr(
+                    f"Postgres 컨테이너 '{CONTAINER}'가 {timeout:g}초 안에 준비되지 "
+                    f"않았습니다{detail}. `docker logs {CONTAINER}`로 상태를 확인하세요.",
+                    f"Postgres container '{CONTAINER}' was not ready within {timeout:g} seconds"
+                    f"{detail}. Check `docker logs {CONTAINER}`.",
+                )
             )
         interval = min(READY_INTERVAL, timeout - waited)
         sleep(interval)
@@ -200,11 +241,18 @@ def ensure_postgres(
             f"{VOLUME}:/var/lib/postgresql/data",
             IMAGE,
         ]
-        _run(run_args, runner, action="컨테이너 생성")
+        _run(run_args, runner, action=tr("컨테이너 생성", "create container"))
     else:
         running = _validate_existing(data, port, password)
         if not running:
-            _run(["docker", "start", CONTAINER], runner, action="컨테이너 시작")
+            _run(
+                ["docker", "start", CONTAINER],
+                runner,
+                action=tr(
+                    "컨테이너 시작",
+                    "start container",
+                ),
+            )
     _wait_ready(runner, timeout=timeout, sleep=sleep)
 
 
@@ -212,7 +260,12 @@ def managed_storage(runner: Runner = default_runner) -> list[str]:
     """snaky가 만든 컨테이너와 볼륨 중 남아 있는 것의 이름."""
     # Docker가 꺼져 있으면 여기서 오류가 난다. 없다고 잘못 알리지 않는다
     found = _run(
-        ["docker", "volume", "ls", "--format", "{{.Name}}"], runner, action="볼륨 확인"
+        ["docker", "volume", "ls", "--format", "{{.Name}}"],
+        runner,
+        action=tr(
+            "볼륨 확인",
+            "list volumes",
+        ),
     ).stdout.split()
     names: list[str] = []
     data = _inspect(runner)
@@ -221,8 +274,12 @@ def managed_storage(runner: Runner = default_runner) -> list[str]:
         key, value = MANAGED_LABEL.split("=", 1)
         if labels.get(key) != value:
             raise PostgresError(
-                f"컨테이너 '{CONTAINER}'는 snaky가 만든 것이 아니어서 지우지 않습니다. "
-                "직접 확인해 주세요."
+                tr(
+                    f"컨테이너 '{CONTAINER}'는 snaky가 만든 것이 아니어서 지우지 않습니다. "
+                    "직접 확인해 주세요.",
+                    f"snaky did not create container '{CONTAINER}', so it will not delete it. "
+                    "Please check it yourself.",
+                )
             )
         names.append(CONTAINER)
     if VOLUME in found:
@@ -234,6 +291,13 @@ def remove_storage(runner: Runner = default_runner) -> None:
     """snaky가 만든 컨테이너와 볼륨을 지운다."""
     names = managed_storage(runner)
     if CONTAINER in names:
-        _run(["docker", "rm", "-f", CONTAINER], runner, action="컨테이너 삭제")
+        _run(
+            ["docker", "rm", "-f", CONTAINER],
+            runner,
+            action=tr(
+                "컨테이너 삭제",
+                "remove container",
+            ),
+        )
     if VOLUME in names:
-        _run(["docker", "volume", "rm", VOLUME], runner, action="볼륨 삭제")
+        _run(["docker", "volume", "rm", VOLUME], runner, action=tr("볼륨 삭제", "remove volume"))

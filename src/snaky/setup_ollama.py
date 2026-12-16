@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from snaky.i18n import tr
 from snaky.setup_discovery import DiscoveryError, discover_models
 
 OLLAMA_URL = "http://localhost:11434"
@@ -22,10 +23,16 @@ START_TIMEOUT_SECONDS = 20.0
 # 큰 파일은 조각 사이가 길게 벌어질 수 있어 읽기 제한만 넉넉히 둔다
 PULL_TIMEOUT = httpx.Timeout(10.0, read=300.0)
 
-RECOMMENDED_MODELS = (
-    ("bge-m3", "1.2GB, 한국어 포함 다국어, 권장"),
-    ("qwen3-embedding:0.6b", "639MB, 다국어, 더 가벼움"),
-)
+
+def recommended_models() -> tuple[tuple[str, str], ...]:
+    return (
+        (
+            "bge-m3",
+            tr("1.2GB, 한국어 포함 다국어, 권장", "1.2GB, multilingual, recommended"),
+        ),
+        ("qwen3-embedding:0.6b", tr("639MB, 다국어, 더 가벼움", "639MB, multilingual, lighter")),
+    )
+
 
 Progress = Callable[[int, int], None]
 
@@ -88,14 +95,22 @@ def pull_model(name: str, progress: Progress) -> None:
             if not response.is_success:
                 response.read()
                 raise DiscoveryError(
-                    f"{name} 다운로드 실패: {response.text.strip()}",
+                    tr(
+                        f"{name} 다운로드 실패: {response.text.strip()}",
+                        f"Could not download {name}: {response.text.strip()}",
+                    ),
                 )
             for line in response.iter_lines():
                 if not line.strip():
                     continue
                 event = json.loads(line)
                 if event.get("error"):
-                    raise DiscoveryError(f"{name} 다운로드 실패: {event['error']}")
+                    raise DiscoveryError(
+                        tr(
+                            f"{name} 다운로드 실패: {event['error']}",
+                            f"Could not download {name}: {event['error']}",
+                        )
+                    )
                 finished = event.get("status") == "success"
                 if event.get("digest") and event.get("total"):
                     layers[event["digest"]] = (
@@ -107,6 +122,16 @@ def pull_model(name: str, progress: Progress) -> None:
                         sum(total for _, total in layers.values()),
                     )
     except (httpx.HTTPError, json.JSONDecodeError) as exc:
-        raise DiscoveryError(f"{name} 다운로드 실패: {exc}") from exc
+        raise DiscoveryError(
+            tr(
+                f"{name} 다운로드 실패: {exc}",
+                f"Could not download {name}: {exc}",
+            )
+        ) from exc
     if not finished:
-        raise DiscoveryError(f"{name} 다운로드가 끝나기 전에 연결이 끊겼습니다.")
+        raise DiscoveryError(
+            tr(
+                f"{name} 다운로드가 끝나기 전에 연결이 끊겼습니다.",
+                f"The connection dropped before {name} finished downloading.",
+            )
+        )

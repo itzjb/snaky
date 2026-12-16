@@ -1,0 +1,33 @@
+You are the editor of a wiki. Read all the sources below, decide which pages to create or change, and assign them to writers.
+Do not write page bodies. Reply with one Plan JSON object only. Do not add a code fence or an explanation. Write in English, even when the sources are in another language.
+
+## Pages already in the wiki
+{{ index_text or "(none)" }}
+
+## Sources
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% endfor %}
+
+## How to split the work
+- Each writer takes one page, and all writers work at the same time. Do not assign the same content to two pages.
+- Split by topics a reader would look for. Do not create one page per source.
+- Do not assign more than {{ page_item_limit }} sources to a page. If there are more, split the topic further.
+- Put short items such as table rows on one page with the other rows of the same table.
+- If the content continues an existing page, use that path instead of creating a new page.
+- A path starts with topics/, decisions/, people/, or meetings/, and the name uses lowercase English letters and hyphens. Meetings are meetings/YYYY-MM-DD-name.
+- Create a decisions/ page only when the sources confirm an actual decision.
+- Keep brief to two sentences. Do not copy the sources into it.
+- Every source id must appear at least once in pages or skipped. Put only items with nothing for the wiki in skipped, with a reason.
+{% if errors %}
+
+## Problems in the previous plan
+{% for error in errors %}
+- {{ error }}
+{% endfor %}
+{% endif %}
+
+## Reply format
+{"pages": [{"path": "topics/example", "brief": "Two sentences on what to cover and what to stress", "source_ids": [1, 2]}], "skipped": [{"source_ids": [3], "reason": "empty body"}]}

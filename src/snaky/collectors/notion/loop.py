@@ -30,6 +30,7 @@ from snaky.core.items import latest, upsert_item
 from snaky.core.llm import LLMClient
 from snaky.core.tables import cursors
 from snaky.core.types import Lane, SourceItem, SourceItemIn
+from snaky.i18n import tr
 from snaky.progress import status
 from snaky.search.indexer import Indexer
 from snaky.wiki.episodes import touch_episode
@@ -255,16 +256,25 @@ async def _estimate_pages(client: AsyncClient) -> int | None:
             if not response.get("has_more") or cursor is None:
                 return count or None
     except Exception:
-        log.debug("Notion 페이지 수를 어림하지 못했다", exc_info=True)
+        log.debug(
+            tr(
+                "Notion 페이지 수를 어림하지 못했다",
+                "Could not estimate the number of Notion pages",
+            ),
+            exc_info=True,
+        )
     return None
 
 
 def _finding_text(found: int, estimate: int | None) -> str:
     """예상치는 틀릴 수 있어, 다 찾기 전에는 99%를 넘기지 않는다."""
     if estimate is None or found > estimate:
-        return f"페이지 찾는 중… {found:,}개"
+        return tr(f"페이지 찾는 중… {found:,}개", f"finding pages… {found:,}")
     percent = min(99, found * 100 // estimate)
-    return f"페이지 찾는 중… {found:,} / 약 {estimate:,}개 ({percent}%)"
+    return tr(
+        f"페이지 찾는 중… {found:,} / 약 {estimate:,}개 ({percent}%)",
+        f"finding pages… {found:,} / about {estimate:,} ({percent}%)",
+    )
 
 
 async def _find_changed(
@@ -342,10 +352,17 @@ async def sync_notion(
     now = datetime.now(UTC)
 
     if since is None:
-        log.info("첫 수집을 시작합니다 (%s)", space, extra={"mark": "↓"})
+        log.info(
+            tr(
+                "첫 수집을 시작합니다 (%s)",
+                "Starting the first sync (%s)",
+            ),
+            space,
+            extra={"mark": "↓"},
+        )
     pages = await _find_changed(client, cfg.roots, since)
     for number, (page, edited) in enumerate(pages, start=1):
-        status.update(STATUS, "읽는 중", number - 1, len(pages))
+        status.update(STATUS, tr("읽는 중", "reading"), number - 1, len(pages))
         blocks = await _fetch_blocks(client, str(page["id"]))
         markdown = blocks_to_markdown(blocks)
         item_in = page_to_item(space, page, markdown, meeting_dbs)
@@ -354,7 +371,7 @@ async def sync_notion(
 
     await conn.commit()
     for number, item in enumerate(progress.changed):
-        status.update(STATUS, "색인 중", number, len(progress.changed))
+        status.update(STATUS, tr("색인 중", "indexing"), number, len(progress.changed))
         await indexer.index_item(item)
 
     cursor_at = progress.max_time
@@ -406,7 +423,7 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
                     )
                     if stats.new_items:
                         log.info(
-                            "새로 받거나 바뀐 페이지 %d개 (%s)",
+                            tr("새로 받거나 바뀐 페이지 %d개 (%s)", "%d new or changed pages (%s)"),
                             stats.new_items,
                             space,
                             extra={"mark": "✓"},
@@ -415,15 +432,27 @@ async def notion_loop(settings: Settings, stop: asyncio.Event) -> None:
                     failed = True
                     await conn.rollback()
                     log.exception(
-                        "수집 실패, %.0f초 뒤 다시 시도합니다 (%s)", interval, space
+                        tr(
+                            "수집 실패, %.0f초 뒤 다시 시도합니다 (%s)",
+                            "Sync failed, retrying in %.0f seconds (%s)",
+                        ),
+                        interval,
+                        space,
                     )
                 finally:
                     status.clear(STATUS)
                     await conn.close()
             if failed:
-                status.rest(STATUS, "실패, 잠시 뒤 다시 시도", ok=False)
+                status.rest(
+                    STATUS,
+                    tr(
+                        "실패, 잠시 뒤 다시 시도",
+                        "failed, retrying soon",
+                    ),
+                    ok=False,
+                )
             else:
-                status.rest(STATUS, "최신 상태")
+                status.rest(STATUS, tr("최신 상태", "up to date"))
 
             try:
                 await asyncio.wait_for(stop.wait(), timeout=interval)

@@ -14,6 +14,7 @@ from snaky.core.items import get_items
 from snaky.core.llm import LLM
 from snaky.core.properties import item_body
 from snaky.core.types import SourceItem
+from snaky.i18n import prompt_name, tw
 from snaky.search.searcher import Searcher, SearchHit
 from snaky.wiki.footnotes import source_label
 from snaky.wiki.page import footnote_refs, parse_page
@@ -23,7 +24,6 @@ SEARCH_LIMIT = 8
 TOP_PAGE_COUNT = 3
 NEAREST_COUNT = 2
 _USER_MARKER = "<!-- user -->"
-UNKNOWN_HEADER = "이 질문에 대한 근거를 찾지 못했어요. 가장 가까운 자료:"
 
 _ENV: Environment | None = None
 
@@ -59,11 +59,15 @@ def _render_prompts(
     items: list[dict[str, Any]],
     allowed_ids: list[int],
 ) -> tuple[str, str]:
-    rendered = _environment().get_template("answer.j2").render(
-        question=question,
-        pages=pages,
-        items=items,
-        allowed_ids=allowed_ids,
+    rendered = (
+        _environment()
+        .get_template(prompt_name("answer.j2"))
+        .render(
+            question=question,
+            pages=pages,
+            items=items,
+            allowed_ids=allowed_ids,
+        )
     )
     system, _, user = rendered.partition(_USER_MARKER)
     return system.strip(), user.strip()
@@ -188,7 +192,12 @@ def _nearest_label(hit: SearchHit) -> str:
 def format_reply(result: AnswerResult, limit: int = 2000) -> str:
     """AnswerResult 를 Discord 메시지 한 건 형식으로 바꾼다."""
     if not result.known:
-        lines = [UNKNOWN_HEADER]
+        lines = [
+            tw(
+                "이 질문에 대한 근거를 찾지 못했어요. 가장 가까운 자료:",
+                "I found no evidence for this question. Closest records:",
+            )
+        ]
         if result.nearest:
             entries = [
                 f"[{index}] {_nearest_label(hit)}"

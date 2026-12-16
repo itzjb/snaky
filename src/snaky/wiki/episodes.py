@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection
 
 from snaky.core.tables import episodes, items, jobs
 from snaky.core.types import Kind, Lane, SourceItem
+from snaky.i18n import tr
 
 DISCORD_QUIET = timedelta(minutes=10)
 DISCORD_MAX = timedelta(minutes=20)
@@ -78,7 +79,12 @@ def _github_key(item: SourceItem) -> str:
         repo, path = external_id.split(":", 1)
         return f"github:file:{repo}:{path}"
 
-    raise ValueError(f"알 수 없는 GitHub 원본 id 형식: {external_id!r}")
+    raise ValueError(
+        tr(
+            f"알 수 없는 GitHub 원본 id 형식: {external_id!r}",
+            f"Unknown GitHub source id: {external_id!r}",
+        )
+    )
 
 
 def episode_key_for(item: SourceItem) -> str:
@@ -98,7 +104,7 @@ def episode_key_for(item: SourceItem) -> str:
     if item.source == "notion":
         return f"notion:{item.external_id}"
 
-    raise ValueError(f"알 수 없는 원본: {item.source!r}")
+    raise ValueError(tr(f"알 수 없는 원본: {item.source!r}", f"Unknown source: {item.source!r}"))
 
 
 def _with_item(item_ids: list[int], item_id: int) -> list[int]:

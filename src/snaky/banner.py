@@ -7,6 +7,8 @@ import shutil
 import sys
 import unicodedata
 
+from snaky.i18n import tr
+
 LOGO = """\
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣶⣿⣿⣦⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢀⣴⣶⣿⣿⣷⣶⣄
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣿⣿⠁⢻⣿⡆⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⢿⣿⣿⣧⣼⣿⣤⣿
@@ -41,14 +43,31 @@ TOP, BOTTOM = (200, 245, 120), (46, 140, 78)
 ACCENT, DIM, TEXT = (150, 225, 110), (98, 128, 92), (232, 240, 224)
 WARN, ERROR = (235, 190, 80), (235, 100, 90)
 
-TAGLINE = "Discord · GitHub · Notion에 흩어진 팀 기록을 하나로"
-COMMANDS = (
-    ("snaky setup", "설정 마법사"),
-    ("snaky serve", "worker · MCP · Discord 봇 실행"),
-    ("snaky chat", "모은 기록에 질문하기"),
-    ("snaky doctor", "DB · LLM · 임베딩 연결 점검"),
-    ("snaky status", "수집 상태와 최근 위키 변경"),
-)
+
+def tagline() -> str:
+    return tr(
+        "Discord · GitHub · Notion에 흩어진 팀 기록을 하나로",
+        "One team wiki from Discord, GitHub, and Notion",
+    )
+
+
+def commands() -> tuple[tuple[str, str], ...]:
+    return (
+        ("snaky setup", tr("설정 마법사", "Setup wizard")),
+        (
+            "snaky serve",
+            tr("worker · MCP · Discord 봇 실행", "Run the worker, MCP server, and Discord bot"),
+        ),
+        ("snaky chat", tr("모은 기록에 질문하기", "Ask questions about your records")),
+        (
+            "snaky doctor",
+            tr("DB · LLM · 임베딩 연결 점검", "Check the DB, LLM, and embedding connections"),
+        ),
+        (
+            "snaky status",
+            tr("수집 상태와 최근 위키 변경", "See the queue and the latest wiki change"),
+        ),
+    )
 
 
 def text_width(text: str) -> int:
@@ -89,8 +108,8 @@ def render(
         return f"{tint(title, ACCENT, bold=True)}\n"
     if columns < WIDTH or rows < FULL_ROWS:
         lines = [*gradient(COMPACT_LOGO), "", tint(title, ACCENT, bold=True)]
-        if text_width(TAGLINE) <= columns:
-            lines.append(tint(TAGLINE, DIM))
+        if text_width(tagline()) <= columns:
+            lines.append(tint(tagline(), DIM))
         return "\n".join(lines) + "\n"
 
     lines = gradient(LOGO)
@@ -104,9 +123,9 @@ def render(
     def boxed(plain: str, painted: str) -> str:
         return side + painted + " " * (inner - text_width(plain)) + side
 
-    lines.append(boxed(f"  {TAGLINE}", f"  {tint(TAGLINE, TEXT)}"))
+    lines.append(boxed(f"  {tagline()}", f"  {tint(tagline(), TEXT)}"))
     lines.append(boxed("", ""))
-    for name, text in COMMANDS:
+    for name, text in commands():
         cell = f"  {name:<16}"
         lines.append(boxed(cell + text, tint(cell, ACCENT) + tint(text, DIM)))
     lines.append(tint("╰" + "─" * inner + "╯", BOTTOM))

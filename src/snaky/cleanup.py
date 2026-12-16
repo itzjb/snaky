@@ -10,6 +10,7 @@ from pathlib import Path
 
 from snaky.config import Settings, config_dir, resolve_config_path
 from snaky.core.postgres import Runner, default_runner, managed_storage, remove_storage
+from snaky.i18n import tr
 from snaky.setup import default_wiki_root
 
 
@@ -59,14 +60,22 @@ def make_plan(settings: Settings | None, runner: Runner = default_runner) -> Pla
     plan = Plan()
     external = settings is not None and settings.database.mode == "external"
     if external:
-        plan.kept.append("직접 운영하는 DB의 snaky 테이블 (DB에서 직접 지우세요)")
+        plan.kept.append(
+            tr(
+                "직접 운영하는 DB의 snaky 테이블 (DB에서 직접 지우세요)",
+                "snaky tables in your own database (delete them there yourself)",
+            )
+        )
     else:
         names = managed_storage(runner)
         if names:
             plan.targets.append(
                 Target(
                     "DB",
-                    f"모은 기록, 검색 색인, 팀원 연결 (Docker {', '.join(names)})",
+                    tr(
+                        f"모은 기록, 검색 색인, 팀원 연결 (Docker {', '.join(names)})",
+                        f"Collected records, search index, team connections (Docker {', '.join(names)})",
+                    ),
                     lambda: remove_storage(runner),
                 )
             )
@@ -76,7 +85,7 @@ def make_plan(settings: Settings | None, runner: Runner = default_runner) -> Pla
     if wikis:
         plan.targets.append(
             Target(
-                "위키",
+                tr("위키", "Wiki"),
                 ", ".join(str(path) for path in wikis),
                 lambda: _remove_wikis(wikis, root),
             )
@@ -89,13 +98,18 @@ def make_plan(settings: Settings | None, runner: Runner = default_runner) -> Pla
         files.append(env)
     elif env.exists():
         # SNAKY_CONFIG가 가리키는 폴더의 .env에는 다른 프로그램의 키도 있을 수 있다
-        plan.kept.append(f"{env} (다른 프로그램도 쓸 수 있어 남깁니다)")
+        plan.kept.append(
+            tr(
+                f"{env} (다른 프로그램도 쓸 수 있어 남깁니다)",
+                f"{env} (kept, because other programs may use it)",
+            )
+        )
     files = [path for path in files if path.exists()]
     if files:
         # 중간에 실패해도 다시 실행할 수 있게 설정은 마지막에 지운다
         plan.targets.append(
             Target(
-                "설정",
+                tr("설정", "Settings"),
                 ", ".join(str(path) for path in files),
                 lambda: _remove_files(files, config.parent),
             )

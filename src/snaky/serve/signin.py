@@ -38,6 +38,7 @@ from snaky.core.members import (
     remove_token,
     same_code,
 )
+from snaky.i18n import screen_language, tr
 
 logger = logging.getLogger(__name__)
 
@@ -111,7 +112,13 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
         if len(client_info.model_dump_json()) > CLIENT_BYTES:
-            raise RegistrationError("invalid_client_metadata", "등록 정보가 너무 깁니다")
+            raise RegistrationError(
+                "invalid_client_metadata",
+                tr(
+                    "등록 정보가 너무 깁니다",
+                    "The registration is too large",
+                ),
+            )
         assert client_info.client_id is not None
         self._clients.put(client_info.client_id, client_info)
 
@@ -134,14 +141,27 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
         # 같은 코드로 두 번 받지 못하게 먼저 꺼낸다
         issued = self._issued.pop(authorization_code.code, None)
         if issued is None:
-            raise TokenError("invalid_grant", "이미 쓴 코드입니다")
+            raise TokenError(
+                "invalid_grant",
+                tr(
+                    "이미 쓴 코드입니다",
+                    "This code was already used",
+                ),
+            )
         client_id = authorization_code.client_id
         async with self._engine.begin() as conn:
             token = await add_member(
                 conn, self._space, issued.name, client_id, client.model_dump(mode="json")
             )
         self._clients.pop(client_id, None)
-        logger.info("%s 님이 MCP에 연결했습니다", issued.name, extra={"mark": "✓"})
+        logger.info(
+            tr(
+                "%s 님이 MCP에 연결했습니다",
+                "%s connected to MCP",
+            ),
+            issued.name,
+            extra={"mark": "✓"},
+        )
         # 요청마다 DB에서 확인하므로 만료 대신 연결을 끊는 것으로 막는다
         return OAuthToken(access_token=token, scope=" ".join(authorization_code.scopes) or None)
 
@@ -156,7 +176,13 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
         refresh_token: RefreshToken,
         scopes: list[str],
     ) -> OAuthToken:
-        raise TokenError("invalid_grant", "갱신 토큰을 쓰지 않습니다")
+        raise TokenError(
+            "invalid_grant",
+            tr(
+                "갱신 토큰을 쓰지 않습니다",
+                "Refresh tokens are not used",
+            ),
+        )
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         # setup이 만든 공용 토큰으로 이미 등록한 사람도 계속 쓸 수 있다
@@ -179,7 +205,9 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
     # ── 페이지 ─────────────────────────────────────────────────────────
 
     def _page(self, status: int = 200, **values: object) -> Response:
-        return HTMLResponse(self._template.render(**values), status, _HEADERS)
+        return HTMLResponse(
+            self._template.render(tr=tr, lang=screen_language(), **values), status, _HEADERS
+        )
 
     def _form(
         self, key: str, request: _Request, name: str = "", error: str = "", status: int = 200
@@ -190,11 +218,15 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
             key=key,
             name=name,
             error=error,
-            app=clean_name(request.client.client_name or "") or "MCP 프로그램",
+            app=clean_name(request.client.client_name or "") or tr("MCP 프로그램", "an MCP app"),
             # 로그인 결과가 다른 곳으로 가면 알아볼 수 있게 보여 준다
             destination=(
-                "이 컴퓨터" if target.host in ("localhost", "127.0.0.1", "[::1]")
-                else target.host or f"{target.scheme} 앱"
+                tr(
+                    "이 컴퓨터",
+                    "this computer",
+                )
+                if target.host in ("localhost", "127.0.0.1", "[::1]")
+                else target.host or tr(f"{target.scheme} 앱", f"{target.scheme} app")
             ),
         )
 
@@ -225,17 +257,37 @@ class TeamSignIn(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToke
 
         name = clean_name(fields.get("name", ""))
         if not name:
-            return self._form(key, request, error="이름을 넣어 주세요.", status=400)
+            return self._form(
+                key,
+                request,
+                error=tr(
+                    "이름을 넣어 주세요.",
+                    "Enter your name.",
+                ),
+                status=400,
+            )
         if self._blocked():
-            error = "코드를 여러 번 틀려 잠시 막았습니다. 10분 뒤 다시 해 주세요."
+            error = tr(
+                "코드를 여러 번 틀려 잠시 막았습니다. 10분 뒤 다시 해 주세요.",
+                "Too many wrong codes. Try again in 10 minutes.",
+            )
             return self._form(key, request, name, error, 429)
         async with self._engine.begin() as conn:
             access = await ensure_access(conn, self._space)
         if not same_code(fields.get("code", ""), access.code):
             self._wrong.append(time.monotonic())
             if self._blocked():
-                logger.warning("팀 코드를 %d번 틀려 10분 동안 새 연결을 막습니다", WRONG_LIMIT)
-            error = "코드가 맞지 않습니다. 팀에서 받은 코드를 다시 확인해 주세요."
+                logger.warning(
+                    tr(
+                        "팀 코드를 %d번 틀려 10분 동안 새 연결을 막습니다",
+                        "Wrong team code %d times. Blocking new sign-ins for 10 minutes",
+                    ),
+                    WRONG_LIMIT,
+                )
+            error = tr(
+                "코드가 맞지 않습니다. 팀에서 받은 코드를 다시 확인해 주세요.",
+                "That code is not right. Check the code your team sent you.",
+            )
             return self._form(key, request, name, error, 400)
 
         # 확인하는 사이 같은 요청이 먼저 끝났을 수 있다

@@ -14,6 +14,8 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+from snaky.i18n import Language, tr
+
 
 class EndpointConfig(BaseModel):
     base_url: str
@@ -38,7 +40,7 @@ def _zone(value: str) -> str:
     try:
         ZoneInfo(value)
     except (KeyError, ValueError, OSError) as exc:
-        raise ValueError(f"알 수 없는 시간대: {value}") from exc
+        raise ValueError(tr(f"알 수 없는 시간대: {value}", f"Unknown time zone: {value}")) from exc
     return value
 
 
@@ -85,6 +87,10 @@ class Settings(BaseSettings):
     )
 
     _yaml_file: ClassVar[str | None] = None
+
+    # 화면 언어와, 팀이 함께 읽는 위키·답변의 언어. 이 설정이 없던 파일은 한국어로 쓴다
+    language: Language = "ko"
+    wiki_language: Language = "ko"
 
     llm: EndpointConfig
     embeddings: EmbeddingConfig

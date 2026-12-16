@@ -1,0 +1,32 @@
+Rewrite the whole wiki page `{{ path }}` to match the sources and the extraction result.
+Reply with one PageDraft JSON object only. Write in English, even when the sources are in another language.
+The JSON has exactly two fields: content and summary. Do not add a path field.
+content is the full page including frontmatter. summary is a one-line summary for index.md.
+
+## Existing page
+{{ existing_page }}
+
+## Extraction result
+{{ extraction_json }}
+
+## Source excerpts
+{% for item in items %}
+[s{{ item.id }}] {{ item.label }} · {{ item.date }}{% if item.author %} · {{ item.author }}{% endif %}
+{% if item.title %}{{ item.title }}
+{% endif %}{{ item.content }}
+{% endfor %}
+
+## Rules
+- Today: {{ today }}
+- type matches the folder: decisions→decision, topics→topic, people→person, meetings→meeting.
+- If type=decision, always include the sections `## Current decision`, `## Why`, and `## History`, in this order.
+- Do not use type=decision for a path outside decisions/.
+- For footnotes, write only `[^s<id>]` references, not definition lines.
+- Do not delete or change existing rows in the history table. Only add new rows at the top.
+- Link only to pages that exist.
+{% if errors %}
+## Errors in the previous draft
+{% for error in errors %}
+- {{ error }}
+{% endfor %}
+{% endif %}

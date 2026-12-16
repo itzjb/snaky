@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
 import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
@@ -14,6 +15,12 @@ from sqlalchemy.ext.asyncio import AsyncConnection, create_async_engine
 from snaky.core.llm import FakeLLM
 from snaky.core.migrate import upgrade_database
 from snaky.core.tables import chunks, use_embedding_dim
+from snaky.i18n import use_languages
+
+# 명령 도움말은 snaky.cli를 불러올 때 정해진다. 설정 테스트에 남지 않게 바로 지운다
+os.environ["SNAKY_LANGUAGE"] = "ko"
+importlib.import_module("snaky.cli")
+del os.environ["SNAKY_LANGUAGE"]
 
 DEFAULT_TEST_DATABASE_URL = "postgresql+psycopg://postgres:snaky@localhost:5433/postgres"
 
@@ -26,6 +33,14 @@ def _async_url(url: str) -> str:
 
 def _database_url() -> str:
     return _async_url(os.environ.get("SNAKY_TEST_DATABASE_URL", DEFAULT_TEST_DATABASE_URL))
+
+
+@pytest.fixture(autouse=True)
+def _korean() -> Iterator[None]:
+    """테스트는 컴퓨터 언어와 상관없이 한국어로 시작한다. 영어는 test_i18n에서 고른다."""
+    use_languages("ko", "ko")
+    yield
+    use_languages("ko", "ko")
 
 
 @pytest.fixture(autouse=True)

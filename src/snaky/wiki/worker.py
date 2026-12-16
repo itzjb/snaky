@@ -19,6 +19,7 @@ from snaky.config import Settings
 from snaky.core.db import make_engine
 from snaky.core.llm import LLMClient, LLMOutputError
 from snaky.core.tables import jobs
+from snaky.i18n import tr
 from snaky.progress import status, ticking
 from snaky.search.indexer import Indexer, index_loop
 from snaky.search.searcher import Searcher
@@ -34,7 +35,11 @@ from snaky.wiki.episodes import (
 
 logger = logging.getLogger(__name__)
 
-STATUS = "위키"
+
+def status_name() -> str:
+    """진행 화면에서 이 작업을 가리키는 이름."""
+    return tr("위키", "Wiki")
+
 
 # 이만큼 밀리면 하나씩 하지 않고 묶어서 정리한다
 BATCH_MIN = 5
@@ -78,12 +83,12 @@ class _Pace:
     seconds: float = 0.0
 
     def text(self, waiting: int) -> str:
-        parts = ["정리 중"]
+        parts = [tr("정리 중", "writing")]
         if waiting:
-            parts.append(f"{waiting:,}건 남음")
+            parts.append(tr(f"{waiting:,}건 남음", f"{waiting:,} left"))
             if self.handled:
                 minutes = round(self.seconds / self.handled * waiting / 60)
-                parts.append(f"약 {max(1, minutes):,}분")
+                parts.append(tr(f"약 {max(1, minutes):,}분", f"about {max(1, minutes):,} min"))
         return " · ".join(parts)
 
 
@@ -123,11 +128,14 @@ async def consume_once(
     pace = pace or _Pace()
     started = time.monotonic()
     try:
-        async with ticking(STATUS, lambda: pace.text(waiting)):
+        async with ticking(status_name(), lambda: pace.text(waiting)):
             outcome = await runner.run_episode(job.episode_id)
     except Exception as exc:  # 예기치 못한 오류도 job 실패로 기록하고 계속한다
         logger.exception(
-            "기록 묶음 %d번을 정리하다 오류가 났습니다 (작업 %d)",
+            tr(
+                "기록 묶음 %d번을 정리하다 오류가 났습니다 (작업 %d)",
+                "Something went wrong with record group %d (job %d)",
+            ),
             job.episode_id,
             job.id,
         )
@@ -137,7 +145,13 @@ async def consume_once(
         ok = outcome.ok
         error = "; ".join(outcome.errors) or None
         if not ok:
-            logger.warning("기록 1건을 정리하지 못했습니다: %s", (error or "")[:200])
+            logger.warning(
+                tr(
+                    "기록 1건을 정리하지 못했습니다: %s",
+                    "Could not process 1 record: %s",
+                ),
+                (error or "")[:200],
+            )
     pace.handled += 1
     pace.seconds += time.monotonic() - started
 
@@ -158,7 +172,7 @@ async def consume_batch(
         return False
 
     retry = retry or _Retry()
-    stage = "준비 중"
+    stage = tr("준비 중", "starting")
 
     def report(text: str) -> None:
         nonlocal stage
@@ -166,18 +180,28 @@ async def consume_batch(
 
     started = time.monotonic()
     try:
-        async with ticking(STATUS, lambda: stage):
+        async with ticking(status_name(), lambda: stage):
             result = await runner.run_batch(
                 batch[0].space, [job.episode_id for job in batch], report
             )
     except LLMOutputError as exc:
         # 편집장이 계획을 내지 못했다. 같은 묶음을 또 시키지 말고 하나씩 처리하게 한다
-        logger.warning("기록 %d건을 묶지 못해 하나씩 정리합니다: %s", len(batch), exc)
+        logger.warning(
+            tr(
+                "기록 %d건을 묶지 못해 하나씩 정리합니다: %s",
+                "Could not process %d records together, so doing them one by one: %s",
+            ),
+            len(batch),
+            exc,
+        )
         result = BatchResult(failed={job.episode_id: str(exc) for job in batch})
     except Exception:
         delay = retry.next_delay()
         logger.exception(
-            "기록 %d건을 정리하지 못해 %d분 뒤 다시 시도합니다",
+            tr(
+                "기록 %d건을 정리하지 못해 %d분 뒤 다시 시도합니다",
+                "Could not process %d records, trying again in %d minutes",
+            ),
             len(batch),
             delay.total_seconds() // 60,
         )
@@ -191,18 +215,33 @@ async def consume_batch(
             error = result.failed.get(job.episode_id)
             await finish_job(conn, job.id, ok=error is None, error=error)
     logger.info(
-        "기록 %d건을 페이지 %d개로 정리했습니다 (%.0f초)",
+        tr(
+            "기록 %d건을 페이지 %d개로 정리했습니다 (%.0f초)",
+            "Wrote %d records into %d pages (%.0f seconds)",
+        ),
         len(batch) - len(result.failed),
         len(result.pages),
         time.monotonic() - started,
         extra={"mark": "✓"},
     )
     if result.failed:
-        logger.warning("기록 %d건은 하나씩 다시 정리합니다", len(result.failed))
+        logger.warning(
+            tr(
+                "기록 %d건은 하나씩 다시 정리합니다",
+                "%d records will be processed one by one",
+            ),
+            len(result.failed),
+        )
     if result.omitted:
-        logger.info("위키에 쓰지 않은 원본 %d건", len(result.omitted))
+        logger.info(
+            tr(
+                "위키에 쓰지 않은 원본 %d건",
+                "%d sources were not used in the wiki",
+            ),
+            len(result.omitted),
+        )
         for item_id, reason in sorted(result.omitted.items()):
-            logger.debug("쓰지 않은 원본 s%d: %s", item_id, reason)
+            logger.debug(tr("쓰지 않은 원본 s%d: %s", "Unused source s%d: %s"), item_id, reason)
     return True
 
 
@@ -225,10 +264,15 @@ async def consume_loop(
             continue
         if pace.handled:
             logger.info(
-                "밀린 기록 %d건을 처리했습니다", pace.handled, extra={"mark": "✓"}
+                tr(
+                    "밀린 기록 %d건을 처리했습니다",
+                    "Processed %d queued records",
+                ),
+                pace.handled,
+                extra={"mark": "✓"},
             )
             pace = _Pace()
-        status.rest(STATUS, "새 기록을 기다리는 중")
+        status.rest(status_name(), tr("새 기록을 기다리는 중", "waiting for new records"))
         try:
             await asyncio.wait_for(stop.wait(), timeout=idle_seconds)
         except TimeoutError:
@@ -246,7 +290,12 @@ async def promote_loop(
             async with engine.begin() as conn:
                 await promote_due(conn, datetime.now(UTC))
         except Exception:
-            logger.exception("정리할 기록을 고르다 오류가 났습니다")
+            logger.exception(
+                tr(
+                    "정리할 기록을 고르다 오류가 났습니다",
+                    "Something went wrong while choosing records",
+                )
+            )
         try:
             await asyncio.wait_for(stop.wait(), timeout=every)
         except TimeoutError:
@@ -259,7 +308,12 @@ async def resume_interrupted(engine: AsyncEngine) -> None:
         count = await requeue_interrupted(conn)
     if count:
         logger.info(
-            "지난번에 끊긴 기록 %d건을 다시 정리합니다", count, extra={"mark": "↻"}
+            tr(
+                "지난번에 끊긴 기록 %d건을 다시 정리합니다",
+                "Continuing %d records from the last run",
+            ),
+            count,
+            extra={"mark": "↻"},
         )
 
 

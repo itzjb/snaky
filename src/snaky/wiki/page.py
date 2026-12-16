@@ -9,12 +9,14 @@ from typing import Any, Literal
 import frontmatter
 from pydantic import BaseModel, Field, field_validator
 
+from snaky.i18n import tw
+
 PageType = Literal["topic", "decision", "person", "meeting", "overview"]
 DecisionStatus = Literal["current", "superseded"]
 
 _REF_RE = re.compile(r"\[\^s(\d+)\](?!:)")
 _LINK_RE = re.compile(r"\[\[([^\[\]|]+)(?:\|[^\[\]]*)?\]\]")
-_HISTORY_HEADING_RE = re.compile(r"^##\s+이력\s*$")
+_HISTORY_HEADING_RE = re.compile(r"^##\s+(?:이력|History)\s*$")
 _HEADING_RE = re.compile(r"^#{1,6}\s")
 _SEPARATOR_CELL_RE = re.compile(r":?-+:?")
 
@@ -27,16 +29,31 @@ def _source_ids(value: object) -> list[int]:
     ids: list[int] = []
     for raw in raw_values:
         if isinstance(raw, bool):
-            raise TypeError(f"잘못된 sources 값이다: {raw!r}")
+            raise TypeError(
+                tw(
+                    f"잘못된 sources 값이다: {raw!r}",
+                    f"invalid sources value: {raw!r}",
+                )
+            )
         if isinstance(raw, int):
             ids.append(raw)
         elif isinstance(raw, str):
             text = raw.strip()
             if not text.startswith("s") or not text[1:].isdigit():
-                raise ValueError(f"잘못된 sources 값이다: {raw!r}")
+                raise ValueError(
+                    tw(
+                        f"잘못된 sources 값이다: {raw!r}",
+                        f"invalid sources value: {raw!r}",
+                    )
+                )
             ids.append(int(text[1:]))
         else:
-            raise TypeError(f"잘못된 sources 값이다: {raw!r}")
+            raise TypeError(
+                tw(
+                    f"잘못된 sources 값이다: {raw!r}",
+                    f"invalid sources value: {raw!r}",
+                )
+            )
     return ids
 
 
@@ -65,7 +82,12 @@ class Page(BaseModel):
         # frontmatter 는 본문 앞뒤 공백을 제거하므로 Page 도 같은 기준을 쓴다.
         # 그래야 parse_page(render_page(page)) == page 가 항상 성립한다.
         if not isinstance(value, str):
-            raise TypeError(f"본문이 문자열이 아니다: {value!r}")
+            raise TypeError(
+                tw(
+                    f"본문이 문자열이 아니다: {value!r}",
+                    f"the body is not text: {value!r}",
+                )
+            )
         return value.strip()
 
 

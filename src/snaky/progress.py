@@ -16,6 +16,7 @@ from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 from snaky.banner import ACCENT, BOTTOM, DIM, WARN, WIDTH, paint, text_width
+from snaky.i18n import tr
 
 BAR_CELLS = 20
 SHORT_BAR_CELLS = 8
@@ -45,7 +46,14 @@ def pad(text: str, columns: int) -> str:
 
 def duration(seconds: float) -> str:
     minutes, rest = divmod(int(seconds), 60)
-    return f"{minutes}분 {rest:02d}초" if minutes else f"{rest}초"
+    return (
+        tr(
+            f"{minutes}분 {rest:02d}초",
+            f"{minutes}m {rest:02d}s",
+        )
+        if minutes
+        else tr(f"{rest}초", f"{rest}s")
+    )
 
 
 def rule(title: str, columns: int, color: bool = True) -> str:
@@ -126,7 +134,7 @@ class StatusPanel:
     def pin(self, names: Sequence[str], title: str) -> None:
         with self._lock:
             self.title = title
-            self._rests = {name: _Rest("준비 중") for name in names}
+            self._rests = {name: _Rest(tr("준비 중", "starting")) for name in names}
             self.draw()
 
     def unpin(self) -> None:
@@ -277,7 +285,7 @@ async def pinned(names: Sequence[str]) -> AsyncIterator[None]:
         yield
         return
     with _quiet_keyboard():
-        status.pin(names, "지금")
+        status.pin(names, tr("지금", "Now"))
         try:
             async with _animating(status.draw):
                 yield

@@ -12,8 +12,9 @@ from prompt_toolkit.filters import Condition
 from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent, merge_key_bindings
 from questionary.prompts.common import InquirerControl
 
+from snaky.i18n import tr
+
 SEARCH_THRESHOLD = 10
-BACK_LABEL = "← 뒤로"
 BACK = -1
 
 _STYLE = questionary.Style(
@@ -27,6 +28,10 @@ _STYLE = questionary.Style(
         ("instruction", "fg:ansibrightblack"),
     ]
 )
+
+
+def back_label() -> str:
+    return tr("← 뒤로", "← Back")
 
 
 class SetupError(RuntimeError):
@@ -66,15 +71,15 @@ class TyperPrompter:
         for number, choice in enumerate(choices, start=1):
             typer.echo(f"  {number}. {choice}")
         if self._back:
-            typer.echo(f"  0. {BACK_LABEL}")
+            typer.echo(f"  0. {back_label()}")
 
     def select(self, label: str, choices: list[str], default: int = 0) -> int:
         if not choices:
-            raise SetupError(f"{label} 선택지가 없습니다.")
+            raise SetupError(tr(f"{label} 선택지가 없습니다.", f"{label} has no choices."))
         self._print_choices(label, choices)
         default_number = str(min(max(default, 0), len(choices) - 1) + 1)
         while True:
-            raw = self.text("번호 입력", default=default_number).strip()
+            raw = self.text(tr("번호 입력", "Enter a number"), default=default_number).strip()
             if raw == "0" and self._back:
                 raise GoBack
             try:
@@ -83,13 +88,18 @@ class TyperPrompter:
                 index = -1
             if 0 <= index < len(choices):
                 return index
-            typer.echo(f"1에서 {len(choices)} 사이의 번호를 입력하세요.")
+            typer.echo(
+                tr(
+                    f"1에서 {len(choices)} 사이의 번호를 입력하세요.",
+                    f"Enter a number from 1 to {len(choices)}.",
+                )
+            )
 
     def select_many(
         self, label: str, choices: list[str], defaults: list[int] | None = None
     ) -> list[int]:
         if not choices:
-            raise SetupError(f"{label} 선택지가 없습니다.")
+            raise SetupError(tr(f"{label} 선택지가 없습니다.", f"{label} has no choices."))
         self._print_choices(label, choices)
         default_numbers = ",".join(
             str(index + 1)
@@ -97,7 +107,13 @@ class TyperPrompter:
             if 0 <= index < len(choices)
         )
         while True:
-            raw = self.text("번호 입력 (쉼표 구분)", default=default_numbers).strip()
+            raw = self.text(
+                tr(
+                    "번호 입력 (쉼표 구분)",
+                    "Enter numbers (comma-separated)",
+                ),
+                default=default_numbers,
+            ).strip()
             if raw == "0" and self._back:
                 raise GoBack
             if not raw:
@@ -119,7 +135,12 @@ class TyperPrompter:
                 numbers.append(number)
             if valid:
                 return list(dict.fromkeys(number - 1 for number in numbers))
-            typer.echo(f"1에서 {len(choices)} 사이의 번호를 쉼표로 구분해 입력하세요.")
+            typer.echo(
+                tr(
+                    f"1에서 {len(choices)} 사이의 번호를 쉼표로 구분해 입력하세요.",
+                    f"Enter numbers from 1 to {len(choices)}, separated by commas.",
+                )
+            )
 
 
 def _ask(question: questionary.Question) -> Any:
@@ -163,23 +184,46 @@ class ArrowPrompter:
     def text(self, label: str, default: str = "", hide: bool = False) -> str:
         ask = questionary.password if hide else questionary.text
         return str(
-            _ask(ask(label, default=default, instruction="(Esc 뒤로) ", style=_STYLE))
+            _ask(
+                ask(
+                    label,
+                    default=default,
+                    instruction=tr(
+                        "(Esc 뒤로) ",
+                        "(Esc to go back) ",
+                    ),
+                    style=_STYLE,
+                )
+            )
         )
 
     def confirm(self, label: str, default: bool = False) -> bool:
-        return self.select(label, ["예", "아니요"], default=0 if default else 1) == 0
+        return (
+            self.select(
+                label,
+                [
+                    tr(
+                        "예",
+                        "Yes",
+                    ),
+                    tr("아니요", "No"),
+                ],
+                default=0 if default else 1,
+            )
+            == 0
+        )
 
     def _options(
         self, label: str, choices: list[str], checked: set[int]
     ) -> list[questionary.Choice]:
         if not choices:
-            raise SetupError(f"{label} 선택지가 없습니다.")
+            raise SetupError(tr(f"{label} 선택지가 없습니다.", f"{label} has no choices."))
         options = [
             questionary.Choice(title=choice, value=index, checked=index in checked)
             for index, choice in enumerate(choices)
         ]
         if self._back:
-            options.append(questionary.Choice(title=BACK_LABEL, value=BACK))
+            options.append(questionary.Choice(title=back_label(), value=BACK))
         return options
 
     def select(self, label: str, choices: list[str], default: int = 0) -> int:
@@ -191,7 +235,15 @@ class ArrowPrompter:
             default=options[min(max(default, 0), len(choices) - 1)],
             use_search_filter=search,
             use_jk_keys=False,
-            instruction="(↑↓ 이동, 글자로 검색, Enter)" if search else "(↑↓ 이동, Enter)",
+            instruction=tr(
+                "(↑↓ 이동, 글자로 검색, Enter)",
+                "(↑↓ to move, type to search, Enter)",
+            )
+            if search
+            else tr(
+                "(↑↓ 이동, Enter)",
+                "(↑↓ to move, Enter)",
+            ),
             style=_STYLE,
         )
         return int(_ask(question))
@@ -207,9 +259,12 @@ class ArrowPrompter:
             use_search_filter=search,
             use_jk_keys=False,
             instruction=(
-                "(스페이스로 선택, 글자로 검색, Enter로 완료)"
+                tr(
+                    "(스페이스로 선택, 글자로 검색, Enter로 완료)",
+                    "(Space to select, type to search, Enter when done)",
+                )
                 if search
-                else "(스페이스로 선택, Enter로 완료)"
+                else tr("(스페이스로 선택, Enter로 완료)", "(Space to select, Enter when done)")
             ),
             style=_STYLE,
         )

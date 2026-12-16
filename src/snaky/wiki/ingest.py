@@ -21,6 +21,7 @@ from snaky.core.llm import LLM, LLMOutputError
 from snaky.core.properties import item_body
 from snaky.core.tables import episodes, wiki_changes
 from snaky.core.types import SourceItem
+from snaky.i18n import prompt_name, tr, tw
 from snaky.search.indexer import Indexer
 from snaky.search.searcher import Searcher
 from snaky.wiki.footnotes import fill_footnotes, source_label
@@ -193,7 +194,12 @@ class IngestPipeline:
                 .first()
             )
         if row is None:
-            raise ValueError(f"에피소드를 찾을 수 없다: {episode_id}")
+            raise ValueError(
+                tr(
+                    f"에피소드를 찾을 수 없다: {episode_id}",
+                    f"Episode not found: {episode_id}",
+                )
+            )
         return row
 
     async def _load_items(self, item_ids: list[int]) -> list[SourceItem]:
@@ -261,7 +267,7 @@ class IngestPipeline:
 
         user = (
             prompt_environment()
-            .get_template("extract.j2")
+            .get_template(prompt_name("extract.j2"))
             .render(
                 space=space,
                 source=episode["source"],
@@ -304,10 +310,15 @@ class IngestPipeline:
             for _attempt in range(2):
                 user = (
                     prompt_environment()
-                    .get_template("rewrite.j2")
+                    .get_template(prompt_name("rewrite.j2"))
                     .render(
                         path=target.path,
-                        existing_page=existing_text if existing_text is not None else "(새 페이지)",
+                        existing_page=existing_text
+                        if existing_text is not None
+                        else tw(
+                            "(새 페이지)",
+                            "(new page)",
+                        ),
                         extraction_json=extraction_json,
                         items=rendered_items,
                         today=today,
