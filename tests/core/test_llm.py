@@ -228,3 +228,14 @@ async def test_embed_rejects_nan() -> None:
     )
     with pytest.raises(LLMOutputError, match="NaN"):
         await make_client(dim=2).embed(["x"])
+
+
+@respx.mock
+@pytest.mark.parametrize(("system", "roles"), [("", ["user"]), ("규칙", ["system", "user"])])
+async def test_empty_system_message_is_not_sent(system: str, roles: list[str]) -> None:
+    route = respx.post(CHAT_URL).mock(return_value=chat_response('{"a": 1}'))
+
+    await make_client().chat_json(system, "질문", Answer)
+
+    sent = json.loads(route.calls[0].request.content)["messages"]
+    assert [message["role"] for message in sent] == roles

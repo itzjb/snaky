@@ -104,10 +104,10 @@ class LLMClient(LLM):
     async def chat_json(
         self, system: str, user: str, schema: type[T], effort: Effort | None = None
     ) -> T:
-        messages: list[ChatCompletionMessageParam] = [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ]
+        messages: list[ChatCompletionMessageParam] = [{"role": "user", "content": user}]
+        if system.strip():
+            # 빈 글을 거절하는 서버가 있다
+            messages.insert(0, {"role": "system", "content": system})
         last_error: Exception | None = None
         for _ in range(2):
             content = await self._complete(messages, effort)
