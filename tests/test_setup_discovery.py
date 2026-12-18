@@ -210,3 +210,55 @@ def test_discover_notion_targets_hides_nested_pages_but_keeps_databases():
         ("root", "위키", False),
         ("db", "회의록", True),
     ]
+
+
+@respx.mock
+def test_anthropic_model_list_uses_its_own_headers():
+    route = respx.get("https://api.anthropic.com/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": [{"type": "model", "id": "claude-x"}]})
+    )
+
+    assert discover_models("https://api.anthropic.com/v1", "sk-ant-x") == ["claude-x"]
+    request = route.calls[0].request
+    assert request.headers["x-api-key"] == "sk-ant-x"
+    assert request.headers["anthropic-version"]
+    assert "authorization" not in request.headers
+
+
+@respx.mock
+def test_key_goes_to_anthropic_header_only_for_its_real_host():
+    route = respx.get("https://api.anthropic.com.evil.test/v1/models").mock(
+        return_value=httpx.Response(200, json={"data": [{"id": "m"}]})
+    )
+
+    discover_models("https://api.anthropic.com.evil.test/v1", "sk-x")
+    assert "x-api-key" not in route.calls[0].request.headers
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"error": {"message": "workspace id\n is required"}}, "workspace id is required"),
+        ({"error": "model not loaded"}, "model not loaded"),
+        ({"message": "Invalid Form Body"}, "Invalid Form Body"),
+        ({"error": {"message": "bad key sk-secret"}}, "bad key ***"),
+        ({"error": None}, ""),
+        (["x"], ""),
+        ("<html>", ""),
+    ],
+)
+@respx.mock
+def test_error_shows_why_the_server_refused(body: object, expected: str):
+    reply = (
+        httpx.Response(400, text=body)
+        if isinstance(body, str)
+        else httpx.Response(400, json=body)
+    )
+    respx.get(MODELS_URL).mock(return_value=reply)
+
+    with pytest.raises(DiscoveryError) as caught:
+        discover_models("https://llm.test/v1", "sk-secret")
+
+    assert caught.value.reason == expected
+    assert "HTTP 400" in caught.value.hint and expected in caught.value.hint
+    assert "sk-secret" not in caught.value.hint

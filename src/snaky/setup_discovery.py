@@ -31,14 +31,18 @@ LOCAL_LLM_SERVERS = (
     ("vLLM", "http://localhost:8000/v1"),
 )
 LOCAL_TIMEOUT_SECONDS = 0.7
+REASON_CHARS = 200
+ANTHROPIC_VERSION = "2023-06-01"
 
 
 class DiscoveryError(RuntimeError):
     """외부 서비스 조회에 실패했을 때."""
 
-    def __init__(self, message: str, status: int | None = None) -> None:
+    def __init__(self, message: str, status: int | None = None, reason: str = "") -> None:
         super().__init__(message)
         self.status = status
+        # 서버가 응답 본문에 적어 준 이유
+        self.reason = reason
 
     @property
     def hint(self) -> str:
@@ -50,6 +54,11 @@ class DiscoveryError(RuntimeError):
             )
         if self.status == 404:
             return tr("주소를 찾을 수 없습니다 (HTTP 404).", "Address not found (HTTP 404).")
+        if self.status is not None and self.reason:
+            return tr(
+                f"서버가 오류를 돌려줬습니다 (HTTP {self.status}): {self.reason}",
+                f"The server returned an error (HTTP {self.status}): {self.reason}",
+            )
         if self.status is not None:
             return tr(
                 f"서버가 오류를 돌려줬습니다 (HTTP {self.status}).",
@@ -97,6 +106,28 @@ def _bearer_headers(api_key: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {api_key}"}
 
 
+def _is_anthropic(url: str) -> bool:
+    return httpx.URL(url).host == "api.anthropic.com"
+
+
+def _error_reason(response: httpx.Response) -> str:
+    """오류 응답의 설명을 한 줄로 꺼낸다. 보낸 키가 되돌아오면 가린다."""
+    try:
+        data = response.json()
+    except ValueError:
+        return ""
+    error = data.get("error") if isinstance(data, dict) else None
+    found = error.get("message") if isinstance(error, dict) else error
+    if not isinstance(found, str):
+        found = data.get("message") if isinstance(data, dict) else None
+    if not isinstance(found, str):
+        return ""
+    for name in ("authorization", "x-api-key"):
+        for secret in response.request.headers.get(name, "").split()[-1:]:
+            found = found.replace(secret, "***")
+    return " ".join(found.split())[:REASON_CHARS]
+
+
 def _request_json(method: str, url: str, **kwargs: Any) -> Any:
     kwargs.setdefault("timeout", TIMEOUT_SECONDS)
     try:
@@ -115,6 +146,7 @@ def _request_json(method: str, url: str, **kwargs: Any) -> Any:
                 f"{url} returned HTTP {response.status_code}",
             ),
             status=response.status_code,
+            reason=_error_reason(response),
         )
     try:
         return response.json()
@@ -130,7 +162,12 @@ def _request_json(method: str, url: str, **kwargs: Any) -> Any:
 def discover_models(base_url: str, api_key: str) -> list[str]:
     """OpenAI 호환 /models 응답에서 모델 ID 목록을 반환한다."""
     url = f"{base_url.rstrip('/')}/models"
-    data = _request_json("GET", url, headers=_bearer_headers(api_key))
+    if _is_anthropic(url):
+        # 대화는 OpenAI 형식으로 받지만 모델 목록은 Anthropic 형식으로만 준다
+        headers = {"x-api-key": api_key, "anthropic-version": ANTHROPIC_VERSION}
+        data = _request_json("GET", url, headers=headers, params={"limit": 1000})
+    else:
+        data = _request_json("GET", url, headers=_bearer_headers(api_key))
     if not isinstance(data, dict) or not isinstance(data.get("data"), list):
         raise DiscoveryError(
             tr(
